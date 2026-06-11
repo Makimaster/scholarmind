@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.clients.llm import chat_complete_json, vlm_describe_image
@@ -302,9 +302,9 @@ def _extract_docling_bbox(item: Any, page_num: int | None) -> list | None:
     if not values:
         return None
     if len(values) == 5:
-        return values
+        return values[1:]
     if len(values) >= 4:
-        return ([page_num] if page_num is not None else []) + values[:4]
+        return values[:4]
     return None
 
 
@@ -525,16 +525,8 @@ def _docling_to_blocks(document: Any, exported: dict[str, Any], user_id: int, pa
 
     blocks.sort(key=lambda block: (
         block.page_num or 10**9,
-        # bbox format: [page, left, top, right, bottom] (index 1=left, 2=top) when page_num exists,
-        # or [left, top, right, bottom] (4 elements) when page_num is None.
-        # Two-column layout: left column (left < 0.5 page_width) before right column.
-        # Within a column, sort top-to-bottom (ascending top).
-        round((block.bbox[0] if block.bbox and block.page_num is not None and len(block.bbox) >= 5
-               else block.bbox[1] if block.bbox and len(block.bbox) >= 4
-               else 0) / 300) if block.bbox else 1,
-        block.bbox[1] if block.bbox and block.page_num is not None and len(block.bbox) >= 5
-        else block.bbox[2] if block.bbox and len(block.bbox) >= 4
-        else 10**9,
+        block.bbox[1] if block.bbox and len(block.bbox) >= 4 else 10**9,
+        block.bbox[0] if block.bbox and len(block.bbox) >= 4 else 10**9,
     ))
     return blocks
 
@@ -750,28 +742,44 @@ def _find_first_text(root: ET.Element, paths: tuple[str, ...], ns: dict[str, str
 # Authors normalizer — normalizes all upstream formats to JSON list
 # ---------------------------------------------------------------------------
 
+def _author_name(author: Any) -> str | None:
+    if isinstance(author, str):
+        name = author.strip()
+        return name or None
+    data = _object_to_dict(author)
+    if not data:
+        return None
+    direct = _first_value(data, ("name", "full_name", "display_name"))
+    if direct:
+        name = str(direct).strip()
+        return name or None
+    given = _first_value(data, ("given", "forename", "forenames", "first_name", "first"), "")
+    family = _first_value(data, ("family", "surname", "last_name", "last"), "")
+    name = f"{given} {family}".strip()
+    return name or None
+
+
 def _normalize_authors(authors: Any) -> str | None:
     """Normalize authors from any upstream source to a JSON list string, or None."""
     if authors is None:
         return None
     if isinstance(authors, str):
-        import re
-        # If already a JSON array string
         stripped = authors.strip()
         if stripped.startswith("[") and stripped.endswith("]"):
             try:
                 parsed = json.loads(stripped)
                 if isinstance(parsed, list):
-                    return json.dumps(parsed, ensure_ascii=False)
+                    return _normalize_authors(parsed)
             except json.JSONDecodeError:
                 pass
-        # Comma-separated string "Author A, Author B"
         parts = [x.strip() for x in stripped.split(",") if x.strip()]
         if parts:
             return json.dumps(parts, ensure_ascii=False)
         return None
     if isinstance(authors, (list, tuple)):
-        return json.dumps([str(a) for a in authors], ensure_ascii=False)
+        names = [_author_name(author) for author in authors]
+        names = [name for name in names if name]
+        return json.dumps(names, ensure_ascii=False) if names else None
     return None
 
 
@@ -987,34 +995,57 @@ async def _write_blocks(user_id: int, paper_id: int, blocks: list[Block], db: As
 
 
 async def _write_citations(user_id: int, paper_id: int, references: list[dict], db: AsyncSession) -> None:
-    # Use explicit table name instead of alias for multi-table DELETE compatibility
     await db.execute(
         text("""
-            DELETE citations FROM citations
-            INNER JOIN papers p ON p.id = citations.src_paper_id
-            WHERE p.user_id = :user_id AND citations.src_paper_id = :paper_id
+            DELETE FROM citations
+            WHERE src_paper_id = :paper_id
+              AND EXISTS (
+                  SELECT 1
+                  FROM papers
+                  WHERE papers.id = citations.src_paper_id
+                    AND papers.user_id = :user_id
+              )
         """),
         {"user_id": user_id, "paper_id": paper_id},
     )
     if not references:
         return
-    # Resolve dst_paper_id for each ref, then batch insert
-    ref_bind_params: list[dict] = []
+
+    citation_rows: list[dict[str, Any]] = []
+    titles: list[str] = []
+    seen_titles: set[str] = set()
     for ref in references:
         title = str(ref.get("title") or "")[:512]
-        dst_paper_id = None
-        if title:
-            match_result = await db.execute(
-                text("SELECT id FROM papers WHERE user_id = :user_id AND title = :title LIMIT 1"),
-                {"user_id": user_id, "title": title},
-            )
-            dst_paper_id = match_result.scalar_one_or_none()
-        ref_bind_params.append({
+        if title and title not in seen_titles:
+            seen_titles.add(title)
+            titles.append(title)
+        citation_rows.append({
             "src_paper_id": paper_id,
-            "dst_paper_id": dst_paper_id,
             "dst_title": title,
             "raw_ref": str(ref.get("raw_ref") or "")[:65535],
         })
+
+    title_to_id: dict[str, int] = {}
+    if titles:
+        match_result = await db.execute(
+            text("""
+                SELECT id, title
+                FROM papers
+                WHERE user_id = :user_id AND title IN :titles
+            """).bindparams(bindparam("titles", expanding=True)),
+            {"user_id": user_id, "titles": titles},
+        )
+        title_to_id = {str(row._mapping["title"]): int(row._mapping["id"]) for row in match_result.fetchall()}
+
+    ref_bind_params = [
+        {
+            "src_paper_id": row["src_paper_id"],
+            "dst_paper_id": title_to_id.get(row["dst_title"]),
+            "dst_title": row["dst_title"],
+            "raw_ref": row["raw_ref"],
+        }
+        for row in citation_rows
+    ]
     await db.execute(
         text("""
             INSERT INTO citations (src_paper_id, dst_paper_id, dst_title, raw_ref)
@@ -1022,6 +1053,25 @@ async def _write_citations(user_id: int, paper_id: int, references: list[dict], 
         """),
         ref_bind_params,
     )
+
+
+def _metadata_int(value: Any) -> int | None:
+    parsed = _to_int(value)
+    return parsed if parsed is not None else None
+
+
+def _metadata_year(value: Any) -> int | None:
+    parsed = _metadata_int(value)
+    if parsed is None or parsed < 1000 or parsed > 9999:
+        return None
+    return parsed
+
+
+def _metadata_page_count(value: Any) -> int | None:
+    parsed = _metadata_int(value)
+    if parsed is None or parsed <= 0:
+        return None
+    return parsed
 
 
 async def _update_paper_metadata(user_id: int, paper_id: int, metadata: dict[str, Any], db: AsyncSession) -> None:
@@ -1046,9 +1096,9 @@ async def _update_paper_metadata(user_id: int, paper_id: int, metadata: dict[str
             "title": metadata.get("title"),
             "abstract": metadata.get("abstract"),
             "authors": _normalize_authors(metadata.get("authors")),
-            "year": metadata.get("year") if isinstance(metadata.get("year"), int) else None,
+            "year": _metadata_year(metadata.get("year")),
             "doi": metadata.get("doi"),
-            "num_pages": metadata.get("num_pages") if isinstance(metadata.get("num_pages"), int) else None,
+            "num_pages": _metadata_page_count(metadata.get("num_pages")),
             "lang": metadata.get("lang"),
         },
     )
