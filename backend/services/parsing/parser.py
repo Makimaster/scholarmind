@@ -525,11 +525,16 @@ def _docling_to_blocks(document: Any, exported: dict[str, Any], user_id: int, pa
 
     blocks.sort(key=lambda block: (
         block.page_num or 10**9,
-        # bbox format: [page, left, top, right, bottom] (index 1=left, 2=top)
+        # bbox format: [page, left, top, right, bottom] (index 1=left, 2=top) when page_num exists,
+        # or [left, top, right, bottom] (4 elements) when page_num is None.
         # Two-column layout: left column (left < 0.5 page_width) before right column.
         # Within a column, sort top-to-bottom (ascending top).
-        round((block.bbox[1] if block.bbox and len(block.bbox) >= 5 else 0) / 300) if block.bbox else 1,
-        block.bbox[2] if block.bbox and len(block.bbox) >= 5 else 10**9,
+        round((block.bbox[0] if block.bbox and block.page_num is not None and len(block.bbox) >= 5
+               else block.bbox[1] if block.bbox and len(block.bbox) >= 4
+               else 0) / 300) if block.bbox else 1,
+        block.bbox[1] if block.bbox and block.page_num is not None and len(block.bbox) >= 5
+        else block.bbox[2] if block.bbox and len(block.bbox) >= 4
+        else 10**9,
     ))
     return blocks
 
@@ -656,7 +661,8 @@ async def _upload_docling_figures(blocks: list[Block], user_id: int, paper_id: i
             continue
         image_bytes = block.image_bytes
         if not image_bytes and pdf_bytes:
-            image_bytes = _crop_figure_from_pdf(pdf_bytes, block.page_num, block.bbox)
+            # _crop_figure_from_pdf uses PyMuPDF (CPU-bound) — run in thread pool
+            image_bytes = await asyncio.to_thread(_crop_figure_from_pdf, pdf_bytes, block.page_num, block.bbox)
         if not image_bytes:
             continue
         try:
@@ -738,6 +744,35 @@ def _find_first_text(root: ET.Element, paths: tuple[str, ...], ns: dict[str, str
         if element is not None and element.text:
             return element.text.strip()
     return ""
+
+
+# ---------------------------------------------------------------------------
+# Authors normalizer — normalizes all upstream formats to JSON list
+# ---------------------------------------------------------------------------
+
+def _normalize_authors(authors: Any) -> str | None:
+    """Normalize authors from any upstream source to a JSON list string, or None."""
+    if authors is None:
+        return None
+    if isinstance(authors, str):
+        import re
+        # If already a JSON array string
+        stripped = authors.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            try:
+                parsed = json.loads(stripped)
+                if isinstance(parsed, list):
+                    return json.dumps(parsed, ensure_ascii=False)
+            except json.JSONDecodeError:
+                pass
+        # Comma-separated string "Author A, Author B"
+        parts = [x.strip() for x in stripped.split(",") if x.strip()]
+        if parts:
+            return json.dumps(parts, ensure_ascii=False)
+        return None
+    if isinstance(authors, (list, tuple)):
+        return json.dumps([str(a) for a in authors], ensure_ascii=False)
+    return None
 
 
 def _tei_author_names(root: ET.Element, ns: dict[str, str]) -> list[str]:
@@ -914,58 +949,79 @@ async def _write_blocks(user_id: int, paper_id: int, blocks: list[Block], db: As
         text("DELETE FROM doc_blocks WHERE user_id = :user_id AND paper_id = :paper_id"),
         {"user_id": user_id, "paper_id": paper_id},
     )
-    for block in blocks:
-        result = await db.execute(
-            text("""
-                INSERT INTO doc_blocks (paper_id, user_id, block_type, content, content_zh, page_num, bbox, image_key)
-                VALUES (:paper_id, :user_id, :block_type, :content, :content_zh, :page_num, :bbox, :image_key)
-            """),
-            {
-                "paper_id": paper_id,
-                "user_id": user_id,
-                "block_type": block.block_type,
-                "content": block.content,
-                "content_zh": block.content_zh or None,
-                "page_num": block.page_num,
-                "bbox": json.dumps(block.bbox) if block.bbox is not None else None,
-                "image_key": block.image_key,
-            },
-        )
-        block.block_id = int(result.lastrowid)
+    if not blocks:
+        return
+    # Batch insert: 1 round-trip for all blocks
+    bind_params = [
+        {
+            "paper_id": paper_id,
+            "user_id": user_id,
+            "block_type": block.block_type,
+            "content": block.content,
+            "content_zh": block.content_zh or None,
+            "page_num": block.page_num,
+            "bbox": json.dumps(block.bbox) if block.bbox is not None else None,
+            "image_key": block.image_key,
+        }
+        for block in blocks
+    ]
+    await db.execute(
+        text("""
+            INSERT INTO doc_blocks (paper_id, user_id, block_type, content, content_zh, page_num, bbox, image_key)
+            VALUES (:paper_id, :user_id, :block_type, :content, :content_zh, :page_num, :bbox, :image_key)
+        """),
+        bind_params,
+    )
+    # Re-fetch to backfill block_id (LAST_INSERT_ID via manual query for reliability)
+    result = await db.execute(
+        text("""
+            SELECT id FROM doc_blocks
+            WHERE paper_id = :paper_id AND user_id = :user_id
+            ORDER BY id ASC
+        """),
+        {"paper_id": paper_id, "user_id": user_id},
+    )
+    ids = [row[0] for row in result.fetchall()]
+    for block, block_id in zip(blocks, ids):
+        block.block_id = block_id
 
 
 async def _write_citations(user_id: int, paper_id: int, references: list[dict], db: AsyncSession) -> None:
+    # Use explicit table name instead of alias for multi-table DELETE compatibility
     await db.execute(
         text("""
-            DELETE c FROM citations c
-            JOIN papers p ON p.id = c.src_paper_id
-            WHERE p.user_id = :user_id AND c.src_paper_id = :paper_id
+            DELETE citations FROM citations
+            INNER JOIN papers p ON p.id = citations.src_paper_id
+            WHERE p.user_id = :user_id AND citations.src_paper_id = :paper_id
         """),
         {"user_id": user_id, "paper_id": paper_id},
     )
+    if not references:
+        return
+    # Resolve dst_paper_id for each ref, then batch insert
+    ref_bind_params: list[dict] = []
     for ref in references:
         title = str(ref.get("title") or "")[:512]
-        match_result = await db.execute(
-            text("""
-                SELECT id FROM papers
-                WHERE user_id = :user_id AND title = :title
-                LIMIT 1
-            """),
-            {"user_id": user_id, "title": title},
-        )
-        dst_paper_id = match_result.scalar_one_or_none() if title else None
-        await db.execute(
-            text("""
-                INSERT INTO citations (src_paper_id, dst_paper_id, dst_title, raw_ref)
-                VALUES (:src_paper_id, :dst_paper_id, :dst_title, :raw_ref)
-            """),
-            {
-                "src_paper_id": paper_id,
-                "dst_paper_id": dst_paper_id,
-                "dst_title": title,
-                "raw_ref": str(ref.get("raw_ref") or "")[:65535],
-            },
-        )
+        dst_paper_id = None
+        if title:
+            match_result = await db.execute(
+                text("SELECT id FROM papers WHERE user_id = :user_id AND title = :title LIMIT 1"),
+                {"user_id": user_id, "title": title},
+            )
+            dst_paper_id = match_result.scalar_one_or_none()
+        ref_bind_params.append({
+            "src_paper_id": paper_id,
+            "dst_paper_id": dst_paper_id,
+            "dst_title": title,
+            "raw_ref": str(ref.get("raw_ref") or "")[:65535],
+        })
+    await db.execute(
+        text("""
+            INSERT INTO citations (src_paper_id, dst_paper_id, dst_title, raw_ref)
+            VALUES (:src_paper_id, :dst_paper_id, :dst_title, :raw_ref)
+        """),
+        ref_bind_params,
+    )
 
 
 async def _update_paper_metadata(user_id: int, paper_id: int, metadata: dict[str, Any], db: AsyncSession) -> None:
@@ -989,7 +1045,7 @@ async def _update_paper_metadata(user_id: int, paper_id: int, metadata: dict[str
             "user_id": user_id,
             "title": metadata.get("title"),
             "abstract": metadata.get("abstract"),
-            "authors": json.dumps(metadata.get("authors"), ensure_ascii=False) if metadata.get("authors") else None,
+            "authors": _normalize_authors(metadata.get("authors")),
             "year": metadata.get("year") if isinstance(metadata.get("year"), int) else None,
             "doi": metadata.get("doi"),
             "num_pages": metadata.get("num_pages") if isinstance(metadata.get("num_pages"), int) else None,
