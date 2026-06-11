@@ -19,8 +19,25 @@ from common.logging import logger
 from services.indexing.chunker import Chunk
 
 
+_SPARSE_FALLBACK = {1: 0.001}
+
+
 def _tokenize(s: str) -> list[str]:
     return s.lower().split()
+
+
+def _is_english(text: str) -> bool:
+    if not text:
+        return False
+    ascii_chars = sum(1 for c in text if ord(c) < 128)
+    return ascii_chars / len(text) > 0.6
+
+
+def _zh_embedding_text(chunk: Chunk) -> str:
+    content_zh = chunk.content_zh.strip() if chunk.content_zh else ""
+    if content_zh and not (_is_english(content_zh) and len(content_zh) <= 200):
+        return content_zh
+    return chunk.content_en
 
 
 def _token_id(token: str) -> int:
@@ -32,7 +49,7 @@ def _bm25_sparse(chunks: list[Chunk]) -> list[dict[int, float]]:
 
     corpus = [_tokenize(c.content_en) for c in chunks]
     if not any(corpus):
-        return [{0: 0.0} for _ in chunks]
+        return [_SPARSE_FALLBACK.copy() for _ in chunks]
 
     bm25 = BM25Okapi(corpus)
     avgdl: float = bm25.avgdl
@@ -42,7 +59,7 @@ def _bm25_sparse(chunks: list[Chunk]) -> list[dict[int, float]]:
     sparse_vecs: list[dict[int, float]] = []
     for doc_tokens in corpus:
         if not doc_tokens:
-            sparse_vecs.append({0: 0.0})
+            sparse_vecs.append(_SPARSE_FALLBACK.copy())
             continue
         dl = len(doc_tokens)
         # Count term frequency in this document.
@@ -59,7 +76,7 @@ def _bm25_sparse(chunks: list[Chunk]) -> list[dict[int, float]]:
             if score > 0:
                 tid = _token_id(token)
                 vec[tid] = max(vec.get(tid, 0.0), score)
-        sparse_vecs.append(vec if vec else {0: 0.0})
+        sparse_vecs.append(vec if vec else _SPARSE_FALLBACK.copy())
     return sparse_vecs
 
 
@@ -77,7 +94,7 @@ async def vectorize_and_store(
 
     content_en_list = [c.content_en for c in chunks]
     # Batch en and zh together to avoid a second embedding round-trip.
-    content_zh_list = [c.content_zh or c.content_en for c in chunks]
+    content_zh_list = [_zh_embedding_text(c) for c in chunks]
     all_vecs = await embed_texts(content_en_list + content_zh_list)
     n = len(chunks)
     dense_vecs = all_vecs[:n]
@@ -93,7 +110,7 @@ async def vectorize_and_store(
             "id":           chunk_id,
             "dense_vec":    dense,
             "dense_vec_zh": dense_zh,
-            "sparse_vec":   sparse if sparse else {0: 0.0},
+            "sparse_vec":   sparse if sparse else _SPARSE_FALLBACK.copy(),
             "content_en": chunk.content_en[:8192],
             "content_zh": (chunk.content_zh or "")[:4096],
             "user_id":    user_id,

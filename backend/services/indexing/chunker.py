@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from services.parsing.parser import Block
@@ -27,7 +27,9 @@ class Chunk:
     section: str = ""
 
 
-def _is_section_header(line: str) -> bool:
+def _is_section_header(line: Any) -> bool:
+    if not isinstance(line, str):
+        return False
     stripped = line.strip()
     if not stripped:
         return False
@@ -36,6 +38,23 @@ def _is_section_header(line: str) -> bool:
     if len(stripped) > 3 and stripped == stripped.upper() and re.search(r"[A-Z]", stripped):
         return True
     return False
+
+
+def _node_text(node: Any) -> str:
+    text = getattr(node, "text", None)
+    if isinstance(text, str):
+        return text
+    get_text = getattr(node, "get_text", None)
+    if callable(get_text):
+        value = get_text()
+        if isinstance(value, str):
+            return value
+    get_content = getattr(node, "get_content", None)
+    if callable(get_content):
+        value = get_content()
+        if isinstance(value, str):
+            return value
+    return ""
 
 
 def _get_splitter():
@@ -50,7 +69,10 @@ def chunk_blocks(blocks: list) -> list[Chunk]:
 
     for block in blocks:
         block_type: str = block.block_type
-        content: str = block.content or ""
+        raw_content = getattr(block, "content", None)
+        if not isinstance(raw_content, str) or not raw_content.strip():
+            continue
+        content = raw_content
         page_num = block.page_num
         bbox = block.bbox
         block_id = block.block_id
@@ -70,9 +92,6 @@ def chunk_blocks(blocks: list) -> list[Chunk]:
                     section=current_section,
                 )
             )
-            continue
-
-        if not content.strip():
             continue
 
         first_line = content.split("\n", 1)[0]
@@ -96,7 +115,7 @@ def chunk_blocks(blocks: list) -> list[Chunk]:
             from llama_index.core.schema import Document
             doc = Document(text=content)
             nodes = splitter.get_nodes_from_documents([doc])
-            sub_texts = [n.get_content() for n in nodes if n.get_content().strip()]
+            sub_texts = [text for node in nodes if (text := _node_text(node).strip())]
         except Exception:
             sub_texts = [content]
 
