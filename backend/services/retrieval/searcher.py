@@ -22,6 +22,7 @@ from services.retrieval.query_optimizer import QueryBundle, optimize_query
 RRF_K = 60
 DEFAULT_RETRIEVAL_CACHE_TTL_SECONDS = 300
 MIN_CORRECTIVE_CHUNKS = 3
+SPARSE_QUERY_FALLBACK = {1: 0.001}
 
 
 class RetrievalQualityException(Exception):
@@ -59,18 +60,18 @@ def build_scope_filter(scope: RetrievalScope) -> str:
     if not isinstance(scope.user_id, int) or scope.user_id <= 0:
         raise ValueError("RetrievalScope.user_id must be a positive integer")
 
-    expr = f"user_id == {scope.user_id}"
+    conditions = [f"user_id == {scope.user_id}"]
     if scope.paper_ids:
         paper_ids = sorted({int(pid) for pid in scope.paper_ids if int(pid) > 0})
         if not paper_ids:
             raise ValueError("RetrievalScope.paper_ids must contain positive integers")
-        expr += f" && paper_id in {paper_ids}"
-    elif scope.folder_id is not None:
+        conditions.append(f"paper_id in {paper_ids}")
+    if scope.folder_id is not None:
         folder_id = int(scope.folder_id)
         if folder_id <= 0:
             raise ValueError("RetrievalScope.folder_id must be a positive integer")
-        expr += f" && folder_id == {folder_id}"
-    return expr
+        conditions.append(f"folder_id == {folder_id}")
+    return " and ".join(conditions)
 
 
 def _normalize_query(query: str) -> str:
@@ -92,7 +93,7 @@ def _token_id(token: str) -> int:
 def _sparse_query_vector(text: str) -> dict[int, float]:
     tokens = [token for token in _normalize_query(text).split() if token]
     if not tokens:
-        return {0: 0.0}
+        return SPARSE_QUERY_FALLBACK.copy()
     vector: dict[int, float] = {}
     for token in tokens:
         token_id = _token_id(token)
@@ -351,6 +352,7 @@ async def retrieve(
             top_k=top_k,
             conversation_history=conversation_history,
             _retry_used=True,
+            query_bundle=retry_bundle,
         )
         if len(chunks) < MIN_CORRECTIVE_CHUNKS:
             raise RetrievalQualityException("Retrieved evidence is insufficient after one retry")

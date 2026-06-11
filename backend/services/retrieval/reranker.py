@@ -15,14 +15,25 @@ if TYPE_CHECKING:
     from services.retrieval.searcher import Chunk
 
 
+def _chunk_text_field(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    return str(value).strip()
+
+
 def _chunk_document(chunk: "Chunk") -> str:
-    parts = []
-    if chunk.section:
-        parts.append(f"Section: {chunk.section}")
-    if chunk.content_zh:
-        parts.append(chunk.content_zh)
-    if chunk.content_en and chunk.content_en != chunk.content_zh:
-        parts.append(chunk.content_en)
+    parts: list[str] = []
+    section = _chunk_text_field(getattr(chunk, "section", None))
+    if section:
+        parts.append(f"Section: {section}")
+    content_zh = _chunk_text_field(getattr(chunk, "content_zh", None))
+    if content_zh:
+        parts.append(content_zh)
+    content_en = _chunk_text_field(getattr(chunk, "content_en", None))
+    if content_en and content_en != content_zh:
+        parts.append(content_en)
     return "\n".join(parts).strip()
 
 
