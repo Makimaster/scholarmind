@@ -36,30 +36,36 @@ async def save_message(
     citations: list[dict[str, Any]] | None = None,
 ) -> int:
     async with AsyncSessionLocal() as session:
+        existing = await session.execute(
+            text(
+                """
+                SELECT id
+                FROM conversations
+                WHERE id = :conversation_id AND user_id = :user_id
+                LIMIT 1
+                """
+            ),
+            {"user_id": user_id, "conversation_id": conversation_id},
+        )
+        if existing.scalar_one_or_none() is None:
+            raise RuntimeError(f"conversation not found: conversation_id={conversation_id} user_id={user_id}")
+
         result = await session.execute(
             text(
                 """
                 INSERT INTO messages (conversation_id, role, content, citations)
-                SELECT :conversation_id, :role, :content, CAST(:citations AS jsonb)
-                WHERE EXISTS (
-                    SELECT 1 FROM conversations
-                    WHERE id = :conversation_id AND user_id = :user_id
-                )
+                VALUES (:conversation_id, :role, :content, CAST(:citations AS jsonb))
                 RETURNING id
                 """
             ),
             {
-                "user_id": user_id,
                 "conversation_id": conversation_id,
                 "role": role,
                 "content": content,
                 "citations": json.dumps(citations if citations is not None else [], ensure_ascii=False),
             },
         )
-        message_id = result.scalar_one_or_none()
-        if message_id is None:
-            await session.rollback()
-            raise RuntimeError(f"conversation not found: conversation_id={conversation_id} user_id={user_id}")
+        message_id = result.scalar_one()
         await session.execute(
             text("UPDATE conversations SET updated_at = now() WHERE id = :conversation_id AND user_id = :user_id"),
             {"conversation_id": conversation_id, "user_id": user_id},

@@ -5,7 +5,7 @@ import json
 import time
 from collections.abc import AsyncGenerator
 
-from common.clients.llm import chat_complete, chat_complete_json
+from common.clients.llm import chat_complete_json, chat_complete_stream
 from common.config import settings
 from common.db.mysql import AsyncSessionLocal as MySQLSessionLocal
 from common.logging import logger
@@ -19,6 +19,7 @@ from services.chat_agent.agent import chunks_to_citations, chunks_to_context, ss
 async def _split_topic(topic: str) -> list[str]:
     prompt = (
         "你是学术综述规划助手。请把用户综述主题拆成 3-5 个可检索的子问题。"
+        "只基于当前用户给出的主题拆解，不引入任何其它会话、租户或外部用户信息。"
         "只输出 JSON：{\"questions\":[\"...\"]}\n\n"
         f"主题：{topic}"
     )
@@ -110,9 +111,16 @@ async def generate_review(
             papers_context=chunks_to_context(chunks, citations),
             min_citations=min(3, max(1, len(citations))),
         )
-        answer = await chat_complete(prompt, model=settings.LLM_REASON_MODEL, max_tokens=settings.LLM_MAX_TOKENS)
-        for index in range(0, len(answer), 8):
-            yield sse_event("token", {"delta": answer[index : index + 8]})
+        answer_chunks: list[str] = []
+        async for token in chat_complete_stream(
+            prompt,
+            model=settings.LLM_REASON_MODEL,
+            max_tokens=settings.LLM_MAX_TOKENS,
+        ):
+            if token:
+                answer_chunks.append(token)
+                yield sse_event("token", {"delta": token})
+        answer = "".join(answer_chunks)
 
         latency_ms = int((time.perf_counter() - started) * 1000)
         if conversation_id is not None:
@@ -132,8 +140,11 @@ async def generate_review(
         latency_ms = int((time.perf_counter() - started) * 1000)
         fallback = "综述生成过程中出现错误，请稍后重试或缩小范围。"
         if conversation_id is not None:
-            await memory.save_message(user_id, conversation_id, "user", topic)
-            await memory.save_message(user_id, conversation_id, "assistant", fallback, citations=[])
+            try:
+                await memory.save_message(user_id, conversation_id, "user", topic)
+                await memory.save_message(user_id, conversation_id, "assistant", fallback, citations=[])
+            except Exception as log_err:  # noqa: BLE001 - fallback persistence must not break SSE.
+                logger.error(f"[reviewer] fail-safe memory update failed: {log_err}")
         await _save_query_log(
             user_id=user_id,
             conversation_id=conversation_id,

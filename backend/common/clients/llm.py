@@ -5,6 +5,7 @@ All providers (qwen, deepseek, openai, dashscope) share the same interface.
 import asyncio
 import json
 import re
+from collections.abc import AsyncGenerator
 from typing import Any
 
 import httpx
@@ -72,6 +73,35 @@ async def chat_complete(
 
     resp = await client.chat.completions.create(**kwargs)
     return resp.choices[0].message.content or ""
+
+
+async def chat_complete_stream(
+    prompt: str,
+    *,
+    system: str = "You are a helpful assistant.",
+    model: str | None = None,
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+) -> AsyncGenerator[str, None]:
+    client = _llm_client()
+    stream = await client.chat.completions.create(
+        model=model or settings.LLM_MODEL,
+        messages=[
+            {"role": "system", "content": system},
+            {"role": "user", "content": prompt},
+        ],
+        temperature=temperature if temperature is not None else settings.LLM_TEMPERATURE,
+        max_tokens=max_tokens or settings.LLM_MAX_TOKENS,
+        stream=True,
+    )
+    async for chunk in stream:
+        choices = getattr(chunk, "choices", None) or []
+        if not choices:
+            continue
+        delta = getattr(choices[0], "delta", None)
+        content = getattr(delta, "content", None)
+        if content:
+            yield content
 
 
 async def chat_complete_json(prompt: str, **kwargs) -> Any:

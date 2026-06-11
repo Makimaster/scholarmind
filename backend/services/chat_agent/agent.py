@@ -8,7 +8,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from common.clients.llm import chat_complete, chat_complete_json
+from common.clients.llm import chat_complete, chat_complete_json, chat_complete_stream
 from common.config import rag_flag, settings
 from common.db.mysql import AsyncSessionLocal as MySQLSessionLocal
 from common.logging import logger
@@ -139,22 +139,17 @@ async def _save_query_log(
                     "completion_tokens": max(1, len(answer) // 2),
                 },
             )
+            id_result = await session.execute(text("SELECT LAST_INSERT_ID()"))
+            query_log_id = id_result.scalar_one_or_none()
             await session.commit()
-            return int(result.lastrowid) if result.lastrowid else None
+            return int(query_log_id) if query_log_id is not None else None
     except Exception as exc:  # noqa: BLE001 - logging failure must not break SSE response.
         logger.warning(f"[chat_agent] query log write failed: {exc}")
         return None
 
 
-async def _yield_text(text: str) -> AsyncGenerator[str, None]:
-    step = 8
-    for index in range(0, len(text), step):
-        yield sse_event("token", {"delta": text[index : index + step]})
-
-
-async def _direct_answer(question: str, history: list[dict[str, str]]) -> str:
-    prompt = f"对话历史：\n{history_to_text(history)}\n\n用户问题：{question}\n\n请用中文简洁回答。"
-    return await chat_complete(prompt, max_tokens=1024)
+def _direct_prompt(question: str, history: list[dict[str, str]]) -> str:
+    return f"对话历史：\n{history_to_text(history)}\n\n用户问题：{question}\n\n请用中文简洁回答。"
 
 
 async def _self_rag_reflect(answer: str, context: str) -> str:
@@ -173,11 +168,11 @@ async def _self_rag_reflect(answer: str, context: str) -> str:
     return answer
 
 
-async def _rag_answer(
+async def _rag_prompt(
     question: str,
     history: list[dict[str, str]],
     scope: RetrievalScope,
-) -> tuple[str, list[Chunk], list[dict[str, Any]], str | None]:
+) -> tuple[str, list[Chunk], list[dict[str, Any]], str | None, str]:
     query_bundle = await optimize_query(question, history)
     chunks = await retrieve(question, scope, conversation_history=history, query_bundle=query_bundle)
     citations = await chunks_to_citations(chunks, scope.user_id)
@@ -188,10 +183,7 @@ async def _rag_answer(
         history=history_to_text(history),
         context=context,
     )
-    answer = await chat_complete(prompt, max_tokens=settings.LLM_MAX_TOKENS)
-    if rag_flag("ENABLE_SELF_RAG_REFLECT"):
-        answer = await _self_rag_reflect(answer, context)
-    return answer, chunks, citations, query_bundle.rewritten
+    return prompt, chunks, citations, query_bundle.rewritten, context
 
 
 async def stream_chat_query(
@@ -209,7 +201,7 @@ async def stream_chat_query(
     scope = build_scope(user_id, scope_type, folder_id, paper_ids)
     chunks: list[Chunk] = []
     citations: list[dict[str, Any]] = []
-    answer = ""
+    answer_tokens: list[str] = []
     rewritten_query: str | None = None
 
     try:
@@ -221,15 +213,28 @@ async def stream_chat_query(
             return
 
         if intent == "chitchat":
-            answer = await _direct_answer(question, history)
+            prompt = _direct_prompt(question, history)
+            async for token in chat_complete_stream(prompt, max_tokens=1024):
+                if token:
+                    answer_tokens.append(token)
+                    yield sse_event("token", {"delta": token})
         else:
-            answer, chunks, citations, rewritten_query = await _rag_answer(question, history, scope)
+            prompt, chunks, citations, rewritten_query, context = await _rag_prompt(question, history, scope)
             for citation in citations:
                 yield sse_event("cite", citation)
 
-        async for token_event in _yield_text(answer):
-            yield token_event
+            if rag_flag("ENABLE_SELF_RAG_REFLECT"):
+                answer = await chat_complete(prompt, max_tokens=settings.LLM_MAX_TOKENS)
+                answer = await _self_rag_reflect(answer, context)
+                answer_tokens.append(answer)
+                yield sse_event("token", {"delta": answer})
+            else:
+                async for token in chat_complete_stream(prompt, max_tokens=settings.LLM_MAX_TOKENS):
+                    if token:
+                        answer_tokens.append(token)
+                        yield sse_event("token", {"delta": token})
 
+        answer = "".join(answer_tokens)
         latency_ms = int((time.perf_counter() - started) * 1000)
         await memory.save_message(user_id, conversation_id, "user", question)
         await memory.save_message(user_id, conversation_id, "assistant", answer, citations=citations)
@@ -247,8 +252,11 @@ async def stream_chat_query(
         logger.exception(f"[chat_agent] chat query failed: {exc}")
         latency_ms = int((time.perf_counter() - started) * 1000)
         fallback = "检索或生成过程中出现错误，请稍后重试或缩小检索范围。"
-        await memory.save_message(user_id, conversation_id, "user", question)
-        await memory.save_message(user_id, conversation_id, "assistant", fallback, citations=[])
+        try:
+            await memory.save_message(user_id, conversation_id, "user", question)
+            await memory.save_message(user_id, conversation_id, "assistant", fallback, citations=[])
+        except Exception as log_err:  # noqa: BLE001 - fallback persistence must not break SSE.
+            logger.error(f"[chat_agent] fail-safe memory update failed: {log_err}")
         yield sse_event("error", {"msg": str(exc)})
         yield sse_event("token", {"delta": fallback})
         yield sse_event("done", {"latency_ms": latency_ms, "error": str(exc)})
