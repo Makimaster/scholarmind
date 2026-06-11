@@ -58,12 +58,17 @@ watch(() => props.citation, async (citation) => {
   if (!citation?.image_key) return;
   try {
     const token = localStorage.getItem('token');
-    const res = await fetch(`/api/papers/figures/${citation.image_key}`, {
+    const base = import.meta.env.VITE_API_BASE || '';
+    const res = await fetch(`${base}/papers/figures/${citation.image_key}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const blob = await res.blob();
-    figureBlobUrl.value = URL.createObjectURL(blob);
+    if (blob.type.startsWith('image/')) {
+      figureBlobUrl.value = URL.createObjectURL(blob);
+    } else {
+      throw new Error('Not an image');
+    }
   } catch {
     imageLoadError.value = true;
   }
