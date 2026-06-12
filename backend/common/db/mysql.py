@@ -14,7 +14,9 @@ DATABASE_URL = (
 
 async_engine = create_async_engine(
     DATABASE_URL,
-    pool_pre_ping=False,
+    pool_pre_ping=True,
+    pool_size=20,
+    max_overflow=50,
     pool_recycle=3600,
 )
 
