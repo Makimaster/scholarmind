@@ -37,33 +37,39 @@ async def _update_batch_counts(db: AsyncSession, batch_id: int, user_id: int) ->
     )
 
 
-async def _mark_failed(
-    db: AsyncSession,
+async def _mark_failed_isolated(
     user_id: int,
     paper_id: int,
     task_id: int,
     batch_id: int | None,
     error: Exception,
 ) -> None:
-    await db.execute(
-        text("""
-            UPDATE ingest_tasks
-            SET stage = 'failed', error_msg = :error_msg, finished_at = NOW()
-            WHERE id = :task_id AND user_id = :user_id
-        """),
-        {"task_id": task_id, "user_id": user_id, "error_msg": str(error)[:2000]},
-    )
-    await db.execute(
-        text("""
-            UPDATE papers
-            SET status = 'failed'
-            WHERE id = :paper_id AND user_id = :user_id
-        """),
-        {"paper_id": paper_id, "user_id": user_id},
-    )
-    if batch_id is not None:
-        await _update_batch_counts(db, batch_id, user_id)
-
+    try:
+        async with AsyncSessionLocal() as fail_db:
+            await fail_db.execute(
+                text("""
+                    UPDATE ingest_tasks
+                    SET stage = 'failed', error_msg = :error_msg, finished_at = NOW()
+                    WHERE id = :task_id AND user_id = :user_id
+                """),
+                {"task_id": task_id, "user_id": user_id, "error_msg": str(error)[:2000]},
+            )
+            await fail_db.execute(
+                text("""
+                    UPDATE papers
+                    SET status = 'failed', updated_at = NOW()
+                    WHERE id = :paper_id AND user_id = :user_id
+                """),
+                {"paper_id": paper_id, "user_id": user_id},
+            )
+            if batch_id is not None:
+                await _update_batch_counts(fail_db, batch_id, user_id)
+            await fail_db.commit()
+    except Exception as nested_error:
+        logger.error(
+            f"[worker] failed to mark ingest task failed "
+            f"task_id={task_id} paper_id={paper_id}: {nested_error}"
+        )
 
 async def _run_indexing(
     user_id: int,
@@ -172,14 +178,26 @@ async def _handle_ingest_job_async(user_id: int, paper_id: int, pdf_key: str, ta
             await db.commit()
         except Exception as e:
             logger.exception(f"[worker] ingest job failed task_id={task_id} paper_id={paper_id}: {e}")
-            await db.rollback()
-            await _mark_failed(db, user_id, paper_id, task_id, batch_id, e)
-            await db.commit()
+            try:
+                await db.rollback()
+            except Exception as rollback_error:
+                logger.error(f"[worker] rollback failed task_id={task_id} paper_id={paper_id}: {rollback_error}")
+            await _mark_failed_isolated(user_id, paper_id, task_id, batch_id, e)
             raise
 
 
 def handle_ingest_job(user_id: int, paper_id: int, pdf_key: str, task_id: int) -> None:
-    asyncio.run(_handle_ingest_job_async(user_id, paper_id, pdf_key, task_id))
+    loop = asyncio.new_event_loop()
+    try:
+        asyncio.set_event_loop(loop)
+        loop.run_until_complete(_handle_ingest_job_async(user_id, paper_id, pdf_key, task_id))
+    finally:
+        try:
+            loop.run_until_complete(loop.shutdown_asyncgens())
+        except Exception as shutdown_error:
+            logger.warning(f"[worker] event loop async generator shutdown failed: {shutdown_error}")
+        asyncio.set_event_loop(None)
+        loop.close()
 
 
 def start_worker() -> None:
