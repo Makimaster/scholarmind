@@ -231,7 +231,7 @@ async def list_papers(
             id=int(r["id"]), title=str(r["title"] or ""), authors=r.get("authors"), journal=None, year=r.get("year"),
             abstract=r.get("abstract"), folder_id=r.get("folder_id"),
             status=str(r["status"] or "pending"), file_key=str(r["pdf_key"] or ""),
-            file_size=0, pages=r.get("num_pages") or 0, created_at=r["created_at"],
+            pages=r.get("num_pages") or 0, created_at=r["created_at"],
             updated_at=r.get("updated_at"), batch_id=None,
         )
         for r in rows
@@ -275,7 +275,7 @@ async def get_paper_detail(id: int, user_id: CurrentUserId = None):  # type: ign
         id=int(r["id"]), title=str(r["title"] or ""), authors=r.get("authors"), journal=None, year=r.get("year"),
         abstract=r.get("abstract"), folder_id=r.get("folder_id"),
         status=str(r["status"] or "pending"), file_key=str(r["pdf_key"] or ""),
-        file_size=0, pages=r.get("num_pages") or 0, created_at=r["created_at"], batch_id=None, meta_data=None,
+        pages=r.get("num_pages") or 0, created_at=r["created_at"], batch_id=None, meta_data=None,
     )
 
 

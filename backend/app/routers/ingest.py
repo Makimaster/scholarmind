@@ -58,7 +58,7 @@ async def list_tasks(batch_id: Optional[str] = None, user_id: CurrentUserId = No
     return [
         IngestTaskResponse(
             id=str(row["id"]),
-            paper_id=int(row["paper_id"]) if row["paper_id"] else 0,
+            paper_id=row["paper_id"],
             status=str(row["status"]),
             stage=str(row["stage"]),
             progress=float(row["progress"] or 0),
