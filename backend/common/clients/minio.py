@@ -70,7 +70,7 @@ async def upload_figure(
     content_type: str = "image/png",
 ) -> str:
     safe_name = name.strip().replace("\\", "/").lstrip("/") or "figure.png"
-    key = f"{user_id}/{paper_id}/raw/{safe_name}"
+    key = f"{user_id}/{paper_id}/{safe_name}"
     return await upload_object(settings.MINIO_BUCKET_FIG, key, data, content_type)
 
 

@@ -21,6 +21,7 @@ _collection_ready = False
 DENSE_INDEX_NAME = "dense_hnsw_idx"
 DENSE_ZH_INDEX_NAME = "dense_zh_hnsw_idx"
 SPARSE_INDEX_NAME = "sparse_inverted_idx"
+SPARSE_FALLBACK = {1: 0.001}
 
 
 def get_milvus_client() -> MilvusClient:
@@ -145,12 +146,41 @@ async def ensure_collection() -> None:
     await asyncio.to_thread(_ensure_collection_sync)
 
 
+def _valid_sparse_vector(vector: Any) -> bool:
+    if not isinstance(vector, dict):
+        return False
+    for weight in vector.values():
+        try:
+            if float(weight or 0.0) > 0.0:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
+def _sanitize_sparse_vector(vector: Any) -> dict[int, float]:
+    if not isinstance(vector, dict):
+        return SPARSE_FALLBACK.copy()
+    sanitized: dict[int, float] = {}
+    for key, weight in vector.items():
+        try:
+            value = float(weight)
+            index = int(key)
+        except (TypeError, ValueError):
+            continue
+        if value > 0.0:
+            sanitized[index] = value
+    return sanitized or SPARSE_FALLBACK.copy()
+
+
 def _bulk_insert_sync(records: list[dict]) -> None:
     client = get_milvus_client()
     col = settings.MILVUS_COLLECTION
     batch_size = 256
     for i in range(0, len(records), batch_size):
         batch = records[i : i + batch_size]
+        for record in batch:
+            record["sparse_vec"] = _sanitize_sparse_vector(record.get("sparse_vec"))
         client.insert(collection_name=col, data=batch)
     logger.info(f"[milvus] inserted {len(records)} chunks into '{col}'")
 
@@ -210,15 +240,27 @@ def _read_entity_field(entity: Any, field_name: str) -> Any:
     return getattr(entity, field_name, None)
 
 
+def _hit_entity_dict(hit: Any) -> dict[str, Any]:
+    if isinstance(hit, dict):
+        entity = hit.get("entity")
+        if isinstance(entity, dict):
+            nested = entity.get("entity")
+            return nested if isinstance(nested, dict) else entity
+        return hit
+
+    entity = getattr(hit, "entity", None)
+    entity_dict = _read_entity_field(entity, "entity")
+    if not isinstance(entity_dict, dict):
+        entity_dict = _object_to_dict(entity)
+    if isinstance(entity_dict.get("entity"), dict):
+        entity_dict = entity_dict["entity"]
+    return entity_dict
+
+
 def _hits_from_results(results: Any, fields: list[str]) -> list[dict[str, Any]]:
     hits: list[dict[str, Any]] = []
     for hit in results[0] if results else []:
-        entity = hit.get("entity", {}) if isinstance(hit, dict) else getattr(hit, "entity", None)
-        entity_dict = _read_entity_field(entity, "entity")
-        if not isinstance(entity_dict, dict):
-            entity_dict = _object_to_dict(entity)
-        if isinstance(entity_dict.get("entity"), dict):
-            entity_dict = entity_dict["entity"]
+        entity_dict = _hit_entity_dict(hit)
 
         record: dict[str, Any] = {}
         for field_name in fields:
@@ -276,6 +318,8 @@ def _sparse_search_sync(
 ) -> list[dict[str, Any]]:
     if "user_id" not in filter_expr:
         raise ValueError("Milvus search filter must include user_id")
+    if not _valid_sparse_vector(vector):
+        return []
 
     _ensure_collection_sync()
     client = get_milvus_client()

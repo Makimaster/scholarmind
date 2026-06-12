@@ -207,6 +207,34 @@ async def _rerank_dashscope(query: str, documents: list[str], top_n: int) -> lis
         return [{"index": r["index"], "score": r.get("relevance_score", 0.0)} for r in results]
 
 
+def _normalize_rerank_items(data: Any, document_count: int) -> list[dict[str, float | int]]:
+    if isinstance(data, dict):
+        raw_items = data.get("results") or data.get("data") or []
+    else:
+        raw_items = data
+    if not isinstance(raw_items, list):
+        return []
+
+    normalized: list[dict[str, float | int]] = []
+    for fallback_index, item in enumerate(raw_items):
+        if not isinstance(item, dict):
+            continue
+        raw_index = item.get("index", fallback_index)
+        try:
+            index = int(raw_index)
+        except (TypeError, ValueError):
+            continue
+        if index < 0 or index >= document_count:
+            continue
+        raw_score = item.get("score", item.get("relevance_score", 0.0))
+        try:
+            score = float(raw_score)
+        except (TypeError, ValueError):
+            continue
+        normalized.append({"index": index, "score": score})
+    return sorted(normalized, key=lambda x: x["score"], reverse=True)
+
+
 async def _rerank_tei(query: str, documents: list[str], top_n: int) -> list[dict]:
     async with httpx.AsyncClient(timeout=RERANK_TIMEOUT) as client:
         resp = await client.post(
@@ -215,9 +243,4 @@ async def _rerank_tei(query: str, documents: list[str], top_n: int) -> list[dict
         )
         resp.raise_for_status()
         data = resp.json()
-        scored = sorted(
-            [{"index": i, "score": item["score"]} for i, item in enumerate(data)],
-            key=lambda x: x["score"],
-            reverse=True,
-        )
-        return scored[:top_n]
+        return _normalize_rerank_items(data, len(documents))[:top_n]
