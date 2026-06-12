@@ -26,7 +26,7 @@ from common.clients.llm import chat_complete_json, vlm_describe_image
 from common.clients.minio import download_pdf, presigned_get_url, upload_figure
 from common.config import settings
 from common.logging import logger
-from common.prompts import load_prompt
+from common.prompts import load_prompt, render_prompt
 
 
 @dataclass
@@ -696,7 +696,7 @@ async def _extract_refs_llm(blocks: list[Block]) -> list[dict]:
         return []
 
     prompt_template = load_prompt("extract_references")
-    prompt = prompt_template.format(references_text=references_text[:8000])
+    prompt = render_prompt(prompt_template, references_text=references_text[:8000])
 
     try:
         result = await chat_complete_json(prompt, system="You are an academic reference parser.")

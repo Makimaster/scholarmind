@@ -13,6 +13,7 @@ from openai import AsyncOpenAI
 
 from common.config import settings
 from common.logging import logger
+from common.prompts import load_prompt, render_prompt
 
 LLM_TIMEOUT = 120
 LLM_MAX_RETRIES = 2
@@ -122,12 +123,7 @@ async def chat_complete_json(prompt: str, **kwargs) -> Any:
 
 async def vlm_describe_image(image_url: str, caption: str = "") -> str:
     """Generate a Chinese description for a figure using VLM."""
-    from pathlib import Path
-    prompt_path = Path(__file__).parents[3] / "prompts" / "figure_caption.md"
-    prompt_template = prompt_path.read_text(encoding="utf-8")
-    # Extract the prompt block between the last ``` pair
-    match = re.search(r"```\s*\n(.*?)\n```", prompt_template, re.DOTALL)
-    user_prompt = match.group(1).format(caption=caption) if match else f"描述这张图片，原图注：{caption}"
+    user_prompt = render_prompt(load_prompt("figure_caption"), caption=caption)
 
     client = AsyncOpenAI(
         base_url=settings.VLM_BASE_URL,

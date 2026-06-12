@@ -1,4 +1,4 @@
-import os
+from pathlib import Path
 from contextvars import ContextVar
 from typing import Optional
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -142,7 +142,7 @@ class Settings(BaseSettings):
     ENABLE_SELF_RAG_REFLECT: bool = False
 
     model_config = SettingsConfigDict(
-        env_file=os.path.join(os.path.dirname(os.path.dirname(__file__)), ".env"),
+        env_file=str(Path(__file__).resolve().parents[1] / ".env"),
         env_file_encoding="utf-8",
         extra="ignore"
     )
