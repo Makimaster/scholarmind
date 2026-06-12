@@ -1,6 +1,9 @@
 """User-scoped settings API: read/write RAG toggle overrides via Redis."""
 from __future__ import annotations
 
+import asyncio
+import json
+
 from fastapi import APIRouter, HTTPException, status
 
 from app.deps import CurrentUserId
@@ -16,11 +19,9 @@ SETTINGS_TTL_SECONDS = 86400 * 7  # 7 days
 @router.get("", summary="获取用户 RAG 开关设置", description="返回当前用户的 8 个 RAG 优化开关值。")
 async def get_user_rag_settings(user_id: CurrentUserId = None):  # type: ignore[valid-type]
     redis = get_redis()
-    raw = redis.get(SETTINGS_REDIS_KEY.format(user_id=user_id))
+    raw = await asyncio.to_thread(redis.get, SETTINGS_REDIS_KEY.format(user_id=user_id))
     stored: dict[str, bool] = {}
     if raw:
-        import json
-
         stored = json.loads(raw if isinstance(raw, str) else raw.decode("utf-8"))
         stored = {k: bool(v) for k, v in stored.items() if k in RAG_BOOL_KEYS}
     # Merge with defaults so the UI always sees all keys.
@@ -41,7 +42,10 @@ async def set_user_rag_settings(overrides: dict[str, bool], user_id: CurrentUser
     if not cleaned:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No valid RAG keys provided")
     redis = get_redis()
-    import json
-
-    redis.setex(SETTINGS_REDIS_KEY.format(user_id=user_id), SETTINGS_TTL_SECONDS, json.dumps(cleaned))
+    await asyncio.to_thread(
+        redis.setex,
+        SETTINGS_REDIS_KEY.format(user_id=user_id),
+        SETTINGS_TTL_SECONDS,
+        json.dumps(cleaned),
+    )
     return {"status": "saved", "settings": cleaned}

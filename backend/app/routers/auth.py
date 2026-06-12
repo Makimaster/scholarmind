@@ -46,7 +46,7 @@ def _create_jwt(user: dict) -> str:
 async def register(user_data: UserRegister):
     password_hash = _hash_password(user_data.password)
     async with AsyncSessionLocal() as session, session.begin():
-        result = await session.execute(
+        await session.execute(
             text(
                 """
                 INSERT INTO users (username, email, password_hash, role)
@@ -55,8 +55,9 @@ async def register(user_data: UserRegister):
             ),
             {"username": user_data.username, "email": user_data.email, "password_hash": password_hash},
         )
+        id_result = await session.execute(text("SELECT LAST_INSERT_ID()"))
+        user_id = int(id_result.scalar_one())
         await session.commit()
-        user_id = int(result.lastrowid)
     return UserMe(id=user_id, username=user_data.username, email=user_data.email, role="user", is_active=True)
 
 

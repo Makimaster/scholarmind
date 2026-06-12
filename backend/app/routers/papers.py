@@ -28,6 +28,11 @@ router = APIRouter(prefix="/papers", tags=["papers"])
 folders_router = APIRouter(prefix="/folders", tags=["folders"])
 
 
+async def _last_insert_id(db: AsyncSession) -> int:
+    result = await db.execute(text("SELECT LAST_INSERT_ID()"))
+    return int(result.scalar_one())
+
+
 async def _clear_paper_data(user_id: int, paper_id: int, db: AsyncSession) -> None:
     """Remove all previous parse data for a paper before re-ingesting."""
     await delete_by_paper(user_id, paper_id)
@@ -59,14 +64,14 @@ async def _create_paper(
     file_hash: str,
 ) -> int:
     title = Path(filename).stem or filename
-    result = await db.execute(
+    await db.execute(
         text("""
             INSERT INTO papers (user_id, folder_id, title, file_hash, pdf_key, status)
             VALUES (:user_id, :folder_id, :title, :file_hash, :pdf_key, 'pending')
         """),
         {"user_id": user_id, "folder_id": folder_id, "title": title, "file_hash": file_hash, "pdf_key": "pending"},
     )
-    paper_id = result.lastrowid
+    paper_id = await _last_insert_id(db)
     pdf_key = f"{user_id}/{paper_id}/original.pdf"
     await db.execute(
         text("UPDATE papers SET pdf_key = :pdf_key WHERE user_id = :user_id AND id = :paper_id"),
@@ -79,14 +84,14 @@ async def _create_task(
     db: AsyncSession, batch_id: int, user_id: int, paper_id: int,
     filename: str, file_hash: str, stage: str, progress: int,
 ) -> int:
-    result = await db.execute(
+    await db.execute(
         text("""
             INSERT INTO ingest_tasks (batch_id, user_id, paper_id, file_name, file_hash, stage, progress)
             VALUES (:batch_id, :user_id, :paper_id, :file_name, :file_hash, :stage, :progress)
         """),
         {"batch_id": batch_id, "user_id": user_id, "paper_id": paper_id, "file_name": filename, "file_hash": file_hash, "stage": stage, "progress": progress},
     )
-    return int(result.lastrowid)
+    return await _last_insert_id(db)
 
 
 async def _update_batch_counts(db: AsyncSession, batch_id: int, user_id: int) -> None:
@@ -117,11 +122,11 @@ async def upload_papers(
 ):
     if not files:
         raise HTTPException(status_code=400, detail="No files uploaded")
-    batch_result = await db.execute(
+    await db.execute(
         text("INSERT INTO ingest_batches (user_id, total, done, failed, status) VALUES (:user_id, :total, 0, 0, 'running')"),
         {"user_id": user_id, "total": len(files)},
     )
-    batch_id = int(batch_result.lastrowid)
+    batch_id = await _last_insert_id(db)
     task_ids: list[str] = []
     queued_jobs: list[tuple[int, int, str, int]] = []
     try:
@@ -296,11 +301,10 @@ async def delete_paper(id: int, user_id: CurrentUserId = None):  # type: ignore[
         )
         await session.execute(
             text("""
-                DELETE c FROM citations c
-                LEFT JOIN papers src ON src.id = c.src_paper_id
-                LEFT JOIN papers dst ON dst.id = c.dst_paper_id
-                WHERE (c.src_paper_id = :id AND src.user_id = :user_id)
-                   OR (c.dst_paper_id = :id AND dst.user_id = :user_id)
+                DELETE FROM citations
+                WHERE src_paper_id = :id
+                   OR dst_paper_id = :id
+                   OR src_paper_id IN (SELECT id FROM papers WHERE user_id = :user_id)
             """),
             {"id": id, "user_id": user_id},
         )
@@ -344,16 +348,15 @@ async def reparse_paper(id: int, user_id: CurrentUserId = None):  # type: ignore
         )
         task_row = task_result.mappings().first()
         if task_row is None:
-            # Create a new ingest task if none exists
-            ingest_result = await session.execute(
+            await session.execute(
                 text("""
                     INSERT INTO ingest_batches (user_id, total, done, failed, status)
                     VALUES (:user_id, 1, 0, 0, 'running')
                 """),
                 {"user_id": user_id},
             )
-            batch_id = int(ingest_result.lastrowid)
-            task_insert = await session.execute(
+            batch_id = await _last_insert_id(session)
+            await session.execute(
                 text("""
                     INSERT INTO ingest_tasks (batch_id, user_id, paper_id, file_name, file_hash, stage, progress)
                     VALUES (:batch_id, :user_id, :paper_id, :file_name, :file_hash, :stage, :progress)
@@ -364,7 +367,7 @@ async def reparse_paper(id: int, user_id: CurrentUserId = None):  # type: ignore
                     "stage": "queued", "progress": 0,
                 },
             )
-            task_id = int(ingest_result.lastrowid)
+            task_id = await _last_insert_id(session)
         else:
             task_id = int(task_row["id"])
             await session.execute(
@@ -406,12 +409,12 @@ async def list_folders(user_id: CurrentUserId = None):  # type: ignore[valid-typ
     summary="创建文件夹", description="新建论文文件夹。")
 async def create_folder(folder_data: FolderCreate, user_id: CurrentUserId = None):  # type: ignore[valid-type]
     async with AsyncSessionLocal() as session:
-        result = await session.execute(
+        await session.execute(
             text("INSERT INTO folders (user_id, name, parent_id) VALUES (:user_id, :name, :parent_id)"),
             {"user_id": user_id, "name": folder_data.name, "parent_id": folder_data.parent_id},
         )
+        folder_id = await _last_insert_id(session)
         await session.commit()
-        folder_id = int(result.lastrowid)
     return FolderResponse(id=folder_id, name=folder_data.name, parent_id=folder_data.parent_id, paper_count=0, created_at=datetime.now())
 
 
