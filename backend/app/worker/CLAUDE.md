@@ -1,6 +1,6 @@
-# worker — RQ 异步任务（批量解析索引）
+# app/worker — RQ 异步任务（批量解析索引）
 
-消费 Redis 队列 `rq:queue:ingest`，跑 parsing → indexing 全链路。解决"批量上传不能干等、可关页面"。
+消费 Redis 队列 `rq:queue:ingest`，跑 parsing → indexing 全链路。解决“批量上传不能干等、可关页面”。
 
 ## 职责
 - 监听队列，取出任务执行：`parse_paper` → `index_paper`。

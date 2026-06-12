@@ -78,7 +78,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | `backend/services/indexing` | 双语增强 + 向量化 + 写 Milvus |
 | `backend/services/retrieval` | 意图路由/混检/RRF/重排/CorrectiveRAG |
 | `backend/services/chat_agent` | 对话/记忆/Agent 综述/SSE，连 PostgreSQL |
-| `backend/worker` | RQ worker，跑批量解析索引 |
+| `backend/app/worker` | RQ worker，跑批量解析索引 |
 | `backend/common` | 配置/DB客户端/鉴权/日志/异常（公用） |
 | `prompts/` | 运行时 LLM 提示词（提示词调优主战场） |
 | `frontend/` | Vue3 门户（鉴权/对话/上传/可观测页） |
