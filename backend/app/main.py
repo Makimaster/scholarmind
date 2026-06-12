@@ -4,7 +4,6 @@ import time
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from jose import JWTError, jwt
 from sqlalchemy import text
 import uvicorn
 
@@ -15,6 +14,7 @@ from app.routers.chat import router as chat_router
 from app.routers.advanced import router as advanced_router
 from app.routers.observability import router as observability_router
 from app.routers.settings import router as settings_router
+from common.auth.tokens import extract_user_id_from_authorization
 from common.config import RAG_BOOL_KEYS, set_rag_overrides, settings
 from common.db.mysql import AsyncSessionLocal
 from common.logging import logger
@@ -36,19 +36,7 @@ app.add_middleware(
 
 
 def _extract_user_id(request: Request) -> int | None:
-    auth_header = request.headers.get("Authorization")
-    if not auth_header or not auth_header.startswith("Bearer "):
-        return None
-    token = auth_header.removeprefix("Bearer ").strip()
-    try:
-        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])
-    except JWTError:
-        return None
-    user_id = payload.get("sub")
-    try:
-        return int(user_id) if user_id is not None else None
-    except (TypeError, ValueError):
-        return None
+    return extract_user_id_from_authorization(request.headers.get("Authorization"))
 
 
 @app.middleware("http")

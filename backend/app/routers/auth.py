@@ -1,39 +1,16 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
-
-import bcrypt
-from fastapi import APIRouter, Depends, HTTPException, status
-from jose import jwt
+from fastapi import APIRouter, HTTPException, status
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from app.deps import CurrentUser, CurrentUserId
+from app.deps import CurrentUser
 from app.schemas.auth import Token, UserLogin, UserMe, UserRegister
-from common.config import settings
+from common.auth.password import hash_password, verify_password
+from common.auth.tokens import create_access_token
 from common.db.mysql import AsyncSessionLocal
 
 router = APIRouter(prefix="/auth", tags=["auth"])
-
-
-def _hash_password(plain: str) -> str:
-    return bcrypt.hashpw(plain.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
-
-
-def _verify_password(plain: str, hashed: str) -> bool:
-    return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))
-
-
-def _create_jwt(user: dict) -> str:
-    now = datetime.utcnow()
-    expire = now + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
-    payload = {
-        "sub": str(user["id"]),
-        "username": user["username"],
-        "iat": now,
-        "exp": expire,
-    }
-    return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
 
 
 @router.post(
@@ -44,7 +21,7 @@ def _create_jwt(user: dict) -> str:
     description="注册新账号，返回用户信息。用户名/邮箱唯一，密码 bcrypt 加密存储。",
 )
 async def register(user_data: UserRegister):
-    password_hash = _hash_password(user_data.password)
+    password_hash = hash_password(user_data.password)
     async with AsyncSessionLocal() as session, session.begin():
         await session.execute(
             text(
@@ -75,10 +52,10 @@ async def login(credentials: UserLogin):
         )
         row = result.mappings().first()
 
-    if row is None or not _verify_password(credentials.password, str(row["password_hash"])):
+    if row is None or not verify_password(credentials.password, str(row["password_hash"])):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid username or password")
 
-    token = _create_jwt(dict(row))
+    token = create_access_token(dict(row))
     return Token(access_token=token, token_type="bearer")
 
 

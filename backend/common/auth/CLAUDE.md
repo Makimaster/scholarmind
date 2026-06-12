@@ -7,10 +7,11 @@
 - 🚫 密码只存 bcrypt 哈希，绝不明文/可逆加密；SECRET_KEY 只从 .env 读，不硬编码。
 
 ## 已知约定
-- JWT 载荷含 `user_id`、`role`、`exp`；过期时间由 `ACCESS_TOKEN_EXPIRE_MINUTES` 控制。
-- 隔离中间件从 JWT 解出 `user_id`，注入 request.state，供各服务强制过滤（DB + Milvus）。
+- JWT 载荷含 `sub`、`username`、`iat`、`exp`；过期时间由 `ACCESS_TOKEN_EXPIRE_MINUTES` 控制。
+- 密码哈希与校验在 `password.py`，使用 bcrypt。
+- JWT 签发、解码和 Bearer token 宽松 user_id 提取在 `tokens.py`。
+- FastAPI 当前用户依赖在 `deps.py`，`app/deps.py` 仅作为兼容导出层。
 - 多租户：Milvus 过滤 `user_id`；多人共享文档场景叠加 `acl` 字段过滤。
-- 限流在中间件层用 Redis 滑动窗口（`ratelimit:{user_id}:{minute}`）。
 
 ## 变更要求
 - 任何认证/权限改动，必须：① 更新本文件红线；② 跑 `pytest backend/tests/auth`；③ 说明影响面。
