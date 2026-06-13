@@ -23,7 +23,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.clients.llm import chat_complete_json, vlm_describe_image
-from common.clients.minio import download_pdf, presigned_get_url, upload_figure
+from common.clients.minio import download_object, download_pdf, upload_figure
 from common.config import settings
 from common.logging import logger
 from common.prompts import load_prompt, render_prompt
@@ -672,8 +672,10 @@ async def _describe_figures(blocks: list[Block]) -> None:
 
     async def _describe(block: Block) -> None:
         try:
-            image_url = await presigned_get_url(settings.MINIO_BUCKET_FIG, block.image_key or "")
-            block.content_zh = await vlm_describe_image(image_url, caption=block.content)
+            img_bytes = await download_object(settings.MINIO_BUCKET_FIG, block.image_key or "")
+            b64 = base64.b64encode(img_bytes).decode()
+            data_url = f"data:image/png;base64,{b64}"
+            block.content_zh = await vlm_describe_image(data_url, caption=block.content)
             if block.content_zh:
                 block.content = f"{block.content}\n\n中文图像描述：{block.content_zh}".strip()
         except Exception as e:
