@@ -19,7 +19,7 @@ from app.schemas.chat import (
 )
 from common.db.mysql import AsyncSessionLocal as MySQLSessionLocal
 from common.db.pg import AsyncSessionLocal as PGSessionLocal
-from app.deps import CurrentUserId
+from common.auth.deps import CurrentUserId
 from services.chat_agent.agent import stream_chat_query
 from services.chat_agent.memory import get_or_create_conversation
 

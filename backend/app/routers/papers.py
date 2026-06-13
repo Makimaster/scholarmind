@@ -10,7 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.deps import CurrentUserId
+from common.auth.deps import CurrentUserId
 from app.schemas.papers import (
     FolderCreate,
     FolderResponse,

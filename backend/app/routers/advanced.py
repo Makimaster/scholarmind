@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy import text
 
-from app.deps import CurrentUserId
+from common.auth.deps import CurrentUserId
 from app.schemas.advanced import CitationEdge, CitationGraphResponse, CitationNode, ReviewGenerateRequest
 from common.db.mysql import AsyncSessionLocal
 from services.chat_agent.agent import build_scope

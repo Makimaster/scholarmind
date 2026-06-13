@@ -6,7 +6,7 @@ from typing import List, Optional
 from fastapi import APIRouter, HTTPException
 from sqlalchemy import text
 
-from app.deps import CurrentUserId
+from common.auth.deps import CurrentUserId
 from app.schemas.ingest import IngestBatchResponse, IngestTaskResponse, TaskRetryResponse
 from common.clients.redis import enqueue_ingest_task
 from common.db.mysql import AsyncSessionLocal

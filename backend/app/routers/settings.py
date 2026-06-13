@@ -6,7 +6,7 @@ import json
 
 from fastapi import APIRouter, HTTPException, status
 
-from app.deps import CurrentUserId
+from common.auth.deps import CurrentUserId
 from common.clients.redis import get_redis
 from common.config import RAG_BOOL_KEYS, rag_flag
 

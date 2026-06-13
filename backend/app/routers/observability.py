@@ -6,7 +6,7 @@ from typing import List
 from fastapi import APIRouter, Depends
 from sqlalchemy import text
 
-from app.deps import CurrentUserId
+from common.auth.deps import CurrentUserId
 from app.schemas.observability import AccessLogResponse, IngestionTaskResponse, QueryLogResponse, StatsOverviewResponse
 from common.db.mysql import AsyncSessionLocal
 

@@ -4,7 +4,7 @@ from fastapi import APIRouter, HTTPException, status
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from app.deps import CurrentUser
+from common.auth.deps import CurrentUser
 from app.schemas.auth import Token, UserLogin, UserMe, UserRegister
 from common.auth.password import hash_password, verify_password
 from common.auth.tokens import create_access_token
