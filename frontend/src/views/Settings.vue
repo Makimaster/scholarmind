@@ -1,28 +1,7 @@
 <template>
   <div class="app-layout">
     <!-- Sidebar -->
-    <aside class="sidebar">
-      <div class="sidebar-header">
-        <h2>文渊 · ScholarMind</h2>
-      </div>
-      <nav class="nav-menu">
-        <router-link to="/library" class="nav-item">
-          <span class="icon">📚</span> 论文文献库
-        </router-link>
-        <router-link to="/chat" class="nav-item">
-          <span class="icon">💬</span> 文献对话调研
-        </router-link>
-        <router-link to="/observability" class="nav-item">
-          <span class="icon">📊</span> 系统可观测页
-        </router-link>
-        <router-link to="/settings" class="nav-item active">
-          <span class="icon">⚙️</span> 系统配置中心
-        </router-link>
-      </nav>
-      <div class="sidebar-footer">
-        <button class="logout-btn" @click="handleLogout">退出登录</button>
-      </div>
-    </aside>
+    <SidebarNav />
 
     <!-- Main Content -->
     <main class="main-content">
@@ -32,13 +11,13 @@
 
       <div class="content-body">
         <div v-if="savedBanner" class="saved-banner" @click="dismissBanner">
-      <span>✅ 配置已保存，下次检索即时生效。</span>
+      <span>配置已保存，下次检索即时生效。</span>
       <button class="dismiss-btn">×</button>
     </div>
     <form @submit.prevent="saveSettings" class="settings-form">
           <!-- Card: Model Services -->
           <div class="settings-card">
-            <h3>🤖 大模型与向量服务接入</h3>
+            <h3>大模型与向量服务接入</h3>
             <div class="form-grid">
               <div class="form-group">
                 <label>大语言模型 (LLM) 厂商</label>
@@ -75,7 +54,7 @@
 
           <!-- Card: RAG Toggles -->
           <div class="settings-card">
-            <h3>⚡ RAG 全链路优化开关 (控制成本与耗时)</h3>
+            <h3>RAG 全链路优化开关 (控制成本与耗时)</h3>
             <div class="switches-grid">
               <div class="switch-item">
                 <div class="switch-info">
@@ -145,7 +124,7 @@
 
           <!-- Card: Retrieval Hyperparameters -->
           <div class="settings-card">
-            <h3>⚙️ 检索细分阈值</h3>
+            <h3>检索细分阈值</h3>
             <div class="form-grid">
               <div class="form-group">
                 <label>检索召回数 (Top K)</label>
@@ -173,12 +152,8 @@
 
 <script setup lang="ts">
 import { ref, reactive, onMounted } from 'vue';
-import { useRouter } from 'vue-router';
 import { settingsApi } from '../api';
-import { useAuthStore } from '../stores/auth';
-
-const router = useRouter();
-const authStore = useAuthStore();
+import SidebarNav from '../components/SidebarNav.vue';
 
 const saving = ref(false);
 const savedBanner = ref(false);
@@ -204,11 +179,6 @@ const config = reactive({
   RETRIEVAL_TOP_K: 20,
   HYBRID_DENSE_WEIGHT: 0.6,
 });
-
-function handleLogout() {
-  authStore.clearAuth();
-  router.push('/login');
-}
 
 const ragKeys = [
   'ENABLE_INTENT_ROUTER', 'ENABLE_QUERY_REWRITE', 'ENABLE_MULTI_QUERY',
@@ -257,81 +227,11 @@ async function saveSettings() {
   display: flex;
   min-height: 100vh;
   background-color: #f7f9f8;
-  font-family: 'Inter', sans-serif;
   color: #1a3322;
 }
 
-/* Sidebar */
-.sidebar {
-  width: 260px;
-  background-color: #0f3d24;
-  color: #ffffff;
-  display: flex;
-  flex-direction: column;
-  flex-shrink: 0;
-}
+/* Sidebar styles are handled by SidebarNav.vue */
 
-.sidebar-header {
-  padding: 30px 24px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-}
-
-.sidebar-header h2 {
-  font-size: 20px;
-  font-weight: 700;
-  margin: 0;
-  background: linear-gradient(135deg, #a2f26d 0%, #ffffff 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-}
-
-.nav-menu {
-  flex: 1;
-  padding: 24px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.nav-item {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
-  color: rgba(255, 255, 255, 0.75);
-  text-decoration: none;
-  font-weight: 600;
-  border-radius: 8px;
-  transition: all 0.3s ease;
-}
-
-.nav-item:hover, .nav-item.active {
-  color: #ffffff;
-  background-color: rgba(255, 255, 255, 0.12);
-}
-
-.sidebar-footer {
-  padding: 24px 16px;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
-}
-
-.logout-btn {
-  width: 100%;
-  padding: 10px;
-  background-color: transparent;
-  color: rgba(255, 255, 255, 0.6);
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 6px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.3s ease;
-}
-
-.logout-btn:hover {
-  color: #ffffff;
-  border-color: #ffffff;
-  background-color: rgba(255, 255, 255, 0.05);
-}
 
 /* Main */
 .main-content {

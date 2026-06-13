@@ -1,15 +1,6 @@
 <template>
   <div class="app-layout">
-    <aside class="sidebar">
-      <div class="sidebar-header"><h2>文渊 · ScholarMind</h2></div>
-      <nav class="nav-menu">
-        <router-link to="/library" class="nav-item"><span>📚</span> 论文文献库</router-link>
-        <router-link to="/chat" class="nav-item active"><span>💬</span> 文献对话调研</router-link>
-        <router-link to="/observability" class="nav-item"><span>📊</span> 系统可观测页</router-link>
-        <router-link to="/settings" class="nav-item"><span>⚙️</span> 系统配置中心</router-link>
-      </nav>
-      <div class="sidebar-footer"><button class="logout-btn" @click="authStore.logout">退出登录</button></div>
-    </aside>
+    <SidebarNav />
 
     <div class="chat-container-wrapper">
       <section class="chat-panel">
@@ -67,11 +58,12 @@ import DOMPurify from 'dompurify';
 import { chatApi, type Citation } from '../api';
 import CitationCard from '../components/CitationCard.vue';
 import PreviewPanel from '../components/PreviewPanel.vue';
+import SidebarNav from '../components/SidebarNav.vue';
 import { useAuthStore } from '../stores/auth';
 import { useChatStore } from '../stores/chat';
 
 const route = useRoute();
-const authStore = useAuthStore();
+useAuthStore();
 const chatStore = useChatStore();
 const inputQuery = ref('');
 const messageListRef = ref<HTMLDivElement | null>(null);
@@ -195,14 +187,6 @@ nextTick(() => messageListRef.value?.addEventListener('click', handleInlineCitat
 
 <style scoped>
 .app-layout { display:flex; height:100vh; background:#f7f9f8; color:#1a3322; overflow:hidden; }
-.sidebar { width:260px; background:#0f3d24; color:#fff; display:flex; flex-direction:column; flex-shrink:0; }
-.sidebar-header { padding:30px 24px; border-bottom:1px solid rgba(255,255,255,.1); }
-.sidebar-header h2 { margin:0; font-size:20px; background:linear-gradient(135deg,#a2f26d,#fff); -webkit-background-clip:text; -webkit-text-fill-color:transparent; }
-.nav-menu { flex:1; padding:24px 16px; display:flex; flex-direction:column; gap:10px; }
-.nav-item { display:flex; gap:12px; padding:12px 16px; color:rgba(255,255,255,.75); text-decoration:none; font-weight:700; border-radius:8px; }
-.nav-item:hover,.nav-item.active { color:#fff; background:rgba(255,255,255,.12); }
-.sidebar-footer { padding:24px 16px; border-top:1px solid rgba(255,255,255,.1); }
-.logout-btn { width:100%; padding:10px; background:transparent; color:rgba(255,255,255,.7); border:1px solid rgba(255,255,255,.2); border-radius:8px; cursor:pointer; }
 .chat-container-wrapper { flex:1; display:flex; min-width:0; }
 .chat-panel { flex:1; min-width:0; display:flex; flex-direction:column; }
 .panel-header { padding:22px 34px; background:#fff; border-bottom:1px solid #e1e6e3; }
