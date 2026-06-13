@@ -9,7 +9,7 @@ export interface TokenResponse { access_token: string; token_type: string }
 export interface Paper {
   id: string;
   title: string;
-  authors: string[];
+  authors: string[] | string | null;
   journal?: string | null;
   year?: number | null;
   abstract?: string | null;

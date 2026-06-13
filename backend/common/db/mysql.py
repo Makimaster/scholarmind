@@ -14,10 +14,10 @@ DATABASE_URL = (
 
 async_engine = create_async_engine(
     DATABASE_URL,
-    pool_pre_ping=True,
-    pool_size=20,
-    max_overflow=50,
-    pool_recycle=3600,
+    pool_pre_ping=False,   # aiomysql Connection.ping() 不兼容 SQLAlchemy pre-ping，避免触发 500
+    pool_size=30,
+    max_overflow=60,
+    pool_recycle=1800,     # 30 分钟强制换新连接，防止 MySQL wait_timeout 断线
 )
 
 AsyncSessionLocal = async_sessionmaker(
