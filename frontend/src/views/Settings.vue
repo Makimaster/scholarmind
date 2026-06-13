@@ -149,12 +149,12 @@
             <div class="form-grid">
               <div class="form-group">
                 <label>检索召回数 (Top K)</label>
-                <input type="number" v-model="config.RETRIEVAL_TOP_K" min="1" max="50" />
+                <input type="number" v-model.number="config.RETRIEVAL_TOP_K" min="1" max="50" />
               </div>
 
               <div class="form-group">
                 <label>混合检索 Dense 权重</label>
-                <input type="number" v-model="config.HYBRID_DENSE_WEIGHT" min="0" max="1" step="0.1" />
+                <input type="number" v-model.number="config.HYBRID_DENSE_WEIGHT" min="0" max="1" step="0.1" />
                 <span class="tip">稠密向量权重，Sparse 权重自动为 (1 - Dense权重)</span>
               </div>
             </div>
@@ -214,7 +214,7 @@ const ragKeys = [
   'ENABLE_INTENT_ROUTER', 'ENABLE_QUERY_REWRITE', 'ENABLE_MULTI_QUERY',
   'ENABLE_HYDE', 'ENABLE_QUERY_TRANSLATION', 'ENABLE_RERANK',
   'ENABLE_CORRECTIVE_RAG', 'ENABLE_SELF_RAG_REFLECT',
-];
+] as const;
 
 let _toggleTimer: ReturnType<typeof setTimeout> | null = null
 

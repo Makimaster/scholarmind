@@ -5,6 +5,45 @@ export interface RegisterPayload { username: string; email: string; password: st
 export interface User { id: number; username: string; email: string; role: string; is_active?: boolean }
 export interface TokenResponse { access_token: string; token_type: string }
 
+export interface Paper {
+  id: string;
+  title: string;
+  authors: string[];
+  journal?: string | null;
+  year?: number | null;
+  abstract?: string | null;
+  folder_id?: string | null;
+  status: string;
+  file_key: string;
+  file_size: number;
+  pages: number;
+  created_at: string;
+  updated_at?: string | null;
+  batch_id?: string | null;
+}
+
+export interface Folder {
+  id: string;
+  name: string;
+  parent_id?: string | null;
+  paper_count: number;
+  created_at: string;
+}
+
+export interface PaperUploadResponse {
+  batch_id: string;
+  tasks: string[];
+}
+
+export interface IngestBatchProgress {
+  batch_id: string;
+  status: string;
+  total_tasks: number;
+  completed_tasks: number;
+  failed_tasks: number;
+  created_at: string;
+}
+
 export interface Citation {
   paper_id: number;
   paper_title: string;
@@ -21,18 +60,19 @@ export interface ChatQueryPayload {
   conversation_id: number;
   question: string;
   scope_type?: 'all' | 'folder' | 'papers';
-  folder_id?: number | null;
-  paper_ids?: number[] | null;
+  folder_id?: string | null;
+  paper_ids?: string[] | null;
 }
 
 export interface IngestionTask {
-  id: number | string;
-  paper_id?: number;
+  id: string;
+  paper_id?: string | null;
   title: string;
   file_name?: string;
   status: string;
   stage?: string;
   progress: number;
+  error?: string | null;
   error_msg?: string | null;
   started_at?: string | null;
   created_at?: string | null;
@@ -40,7 +80,7 @@ export interface IngestionTask {
 }
 
 export interface QueryLog {
-  id: number;
+  id: string;
   user_id?: number;
   question: string;
   rewritten_query?: string | null;
@@ -95,22 +135,22 @@ export const paperApi = {
   async upload(files: File[], folderId?: number | null) {
     const formData = new FormData();
     files.forEach((file) => formData.append('files', file));
-    if (folderId) formData.append('folder_id', String(folderId));
-    const { data } = await api.post('/papers/upload', formData, {
+    if (folderId !== undefined && folderId !== null) formData.append('folder_id', String(folderId));
+    const { data } = await api.post<PaperUploadResponse>('/papers/upload', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
     return data;
   },
-  async list(params?: { folder_id?: number; status?: string }) {
-    const { data } = await api.get('/papers', { params });
+  async list(params?: { folder_id?: string; status?: string }) {
+    const { data } = await api.get<Paper[]>('/papers', { params });
     return data;
   },
-  async delete(id: number) {
+  async delete(id: string) {
     const { data } = await api.delete(`/papers/${id}`);
     return data;
   },
-  async reparse(id: number) {
-    const { data } = await api.post<{ status: string; message: string }>(`/papers/${id}/reparse`);
+  async reparse(id: string) {
+    const { data } = await api.post<{ status: string; message: string; task_id: string }>(`/papers/${id}/reparse`);
     return data;
   },
   async figureUrl(imageKey: string) {
@@ -118,21 +158,21 @@ export const paperApi = {
     return data.url;
   },
   async progress(batchId: number | string) {
-    const { data } = await api.get(`/ingest/batches/${batchId}`);
+    const { data } = await api.get<IngestBatchProgress>(`/ingest/batches/${batchId}`);
     return data;
   },
 };
 
 export const foldersApi = {
   async list() {
-    const { data } = await api.get('/folders');
+    const { data } = await api.get<Folder[]>('/folders');
     return data;
   },
   async create(payload: { name: string; parent_id?: number | null }) {
-    const { data } = await api.post('/folders', payload);
+    const { data } = await api.post<Folder>('/folders', payload);
     return data;
   },
-  async delete(id: number) {
+  async delete(id: string) {
     const { data } = await api.delete(`/folders/${id}`);
     return data;
   },
@@ -143,7 +183,7 @@ export const settingsApi = {
     const { data } = await api.get<{ settings: Record<string, boolean> }>('/settings');
     return data;
   },
-  async save(payload: Record<string, unknown>) {
+  async save(payload: Record<string, boolean>) {
     const { data } = await api.put('/settings', payload);
     return data;
   },

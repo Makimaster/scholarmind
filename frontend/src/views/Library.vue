@@ -203,7 +203,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, computed, nextTick } from "vue";
 import { useRouter } from "vue-router";
-import { paperApi, foldersApi } from "../api";
+import { paperApi, foldersApi, type Paper, type Folder } from "../api";
 import { useAuthStore } from "../stores/auth";
 
 const router = useRouter();
@@ -212,9 +212,9 @@ const authStore = useAuthStore();
 const isDragging = ref(false);
 const fileInputRef = ref<HTMLInputElement | null>(null);
 const searchQuery = ref("");
-const selectedFolderId = ref<number | null>(null);
-const folders = ref<any[]>([]);
-const papers = ref<any[]>([]);
+const selectedFolderId = ref<string | null>(null);
+const folders = ref<Folder[]>([]);
+const papers = ref<Paper[]>([]);
 const showFolderModal = ref(false);
 const newFolderName = ref("");
 const newFolderInputRef = ref<HTMLInputElement | null>(null);
@@ -254,10 +254,11 @@ const filteredPapers = computed(() =>
     if (selectedFolderId.value && p.folder_id !== selectedFolderId.value)
       return false;
     const q = searchQuery.value.toLowerCase();
+    if (!q) return true;
+    const formattedAuthors = formatAuthors(p.authors).toLowerCase();
     return (
-      !q ||
       p.title?.toLowerCase().includes(q) ||
-      (p.authors || "").toLowerCase().includes(q)
+      formattedAuthors.includes(q)
     );
   }),
 );
@@ -285,6 +286,12 @@ function startRefreshPolling() {
     await loadData();
     if (!hasActivePapers()) stopRefreshPolling();
   }, 2000);
+}
+
+function toBackendFolderId(value: string | null): number | null {
+  if (value === null || value === '') return null;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
 function parseBackendTime(value: string) {
@@ -331,7 +338,7 @@ async function submitCreateFolder() {
   await loadData();
 }
 
-function confirmDeleteFolder(folder: { id: number; name: string }) {
+function confirmDeleteFolder(folder: Folder) {
   confirmModal.value = {
     show: true,
     title: "🗑️ 删除文献文件夹",
@@ -344,7 +351,7 @@ function confirmDeleteFolder(folder: { id: number; name: string }) {
   };
 }
 
-function confirmDeletePaper(paper: { id: number; title: string }) {
+function confirmDeletePaper(paper: Paper) {
   confirmModal.value = {
     show: true,
     title: "🗑️ 删除文献",
@@ -373,12 +380,13 @@ function handleFileSelect(e: Event) {
 }
 
 async function uploadFiles(files: FileList) {
-  await paperApi.upload(Array.from(files), selectedFolderId.value);
+  const folderIdParam = toBackendFolderId(selectedFolderId.value);
+  await paperApi.upload(Array.from(files), folderIdParam);
   await loadData();
   startRefreshPolling();
 }
 
-function openPaper(paper: any) {
+function openPaper(paper: Paper) {
   // TODO: 后续可以传递 paperId 让后端建立 scoped 会话
   router.push({ path: "/chat", query: { paperId: paper.id } });
 }

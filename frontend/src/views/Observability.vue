@@ -36,7 +36,7 @@
               <div class="progress-bar-wrapper"><div class="progress-bar-fill" :style="{ width: `${task.progress || 0}%` }"></div></div>
               <div class="task-foot">
                 <span>{{ task.progress || 0 }}% 已完成</span>
-                <span v-if="task.error_msg" class="task-error">错误：{{ task.error_msg }}</span>
+                <span v-if="task.error_msg || task.error" class="task-error">错误：{{ task.error_msg || task.error }}</span>
                 <span>{{ formatTime(task.started_at || task.created_at) }}</span>
               </div>
             </article>
@@ -76,7 +76,7 @@ const authStore = useAuthStore();
 const store = useObservabilityStore();
 let timer: number | undefined;
 
-const stageMap: Record<string, string> = { queued: '排队中', parsing: '解析中', indexing: '索引中', done: '完成', failed: '失败', pending: '等待中' };
+const stageMap: Record<string, string> = { queued: '排队中', parsing: '解析中', indexing: '索引中', done: '完成', completed: '完成', failed: '失败', pending: '等待中' };
 function stageLabel(stage?: string) { return stageMap[stage || ''] || stage || '未知'; }
 function parseBackendTime(value: string) {
   if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(value)) {
