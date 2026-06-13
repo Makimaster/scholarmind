@@ -533,7 +533,9 @@ def _docling_to_blocks(document: Any, exported: dict[str, Any], user_id: int, pa
 
 def _extract_docling_metadata(document: Any, exported: dict[str, Any]) -> dict[str, Any]:
     metadata = exported.get("metadata") if isinstance(exported.get("metadata"), dict) else {}
-    title = metadata.get("title") or _value_from_any(document, ("title", "name"))
+    # Use document.title only, never document.name — document.name is the stem of the
+    # temp file path (e.g. "tmpXXXXXX"), which would silently corrupt the paper title.
+    title = metadata.get("title") or _value_from_any(document, ("title",))
     if not title:
         for text_item in exported.get("texts", []) if isinstance(exported.get("texts"), list) else []:
             if _docling_label(text_item) in {"title", "document_title"}:
