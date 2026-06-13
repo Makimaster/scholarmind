@@ -1,4 +1,5 @@
 import api, { API_BASE_URL, apiUrl, authHeaders } from './request';
+import type { AxiosProgressEvent } from 'axios';
 
 export interface LoginPayload { username: string; password: string }
 export interface RegisterPayload { username: string; email: string; password: string }
@@ -42,6 +43,12 @@ export interface IngestBatchProgress {
   completed_tasks: number;
   failed_tasks: number;
   created_at: string;
+}
+
+export interface TaskRetryResponse {
+  task_id: string;
+  status: string;
+  message: string;
 }
 
 export interface Citation {
@@ -132,12 +139,13 @@ export const chatApi = {
 };
 
 export const paperApi = {
-  async upload(files: File[], folderId?: number | null) {
+  async upload(files: File[], folderId?: number | null, onUploadProgress?: (event: AxiosProgressEvent) => void) {
     const formData = new FormData();
     files.forEach((file) => formData.append('files', file));
     if (folderId !== undefined && folderId !== null) formData.append('folder_id', String(folderId));
     const { data } = await api.post<PaperUploadResponse>('/papers/upload', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
+      onUploadProgress,
     });
     return data;
   },
@@ -157,8 +165,22 @@ export const paperApi = {
     const { data } = await api.get<{ url: string }>('/papers/figures/url', { params: { image_key: imageKey } });
     return data.url;
   },
-  async progress(batchId: number | string) {
+  async progress(batchId: string) {
+    return ingestApi.batch(batchId);
+  },
+};
+
+export const ingestApi = {
+  async batch(batchId: string) {
     const { data } = await api.get<IngestBatchProgress>(`/ingest/batches/${batchId}`);
+    return data;
+  },
+  async tasks(params?: { batch_id?: string }) {
+    const { data } = await api.get<IngestionTask[]>('/ingest/tasks', { params });
+    return data;
+  },
+  async retryTask(id: string) {
+    const { data } = await api.post<TaskRetryResponse>(`/ingest/tasks/${id}/retry`);
     return data;
   },
 };
