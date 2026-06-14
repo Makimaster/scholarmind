@@ -5,14 +5,16 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections import Counter
 import html
+import io
 import json
 import os
 import re
 import tempfile
 import time
 import xml.etree.ElementTree as ET
+import zipfile
+from collections import Counter
 from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
@@ -100,116 +102,350 @@ def _normalize_block_type(raw_type: str) -> str:
     return "text"
 
 
-async def _instantiate_mineru_client() -> Any:
-    try:
-        from mineru_kie_sdk import MineruKIEClient
-    except ModuleNotFoundError as exc:
-        try:
-            from mineru import MineruKIEClient
-        except ModuleNotFoundError:
-            raise RuntimeError("mineru-kie-sdk is not installed in the current Python environment") from exc
+# ---------------------------------------------------------------------------
+# MinerU Cloud API — 精准解析 (vlm 模型)
+# ---------------------------------------------------------------------------
 
-    if not settings.MINERU_PIPELINE_ID:
-        raise RuntimeError("MINERU_PIPELINE_ID is required for MineruKIEClient")
+def _mineru_headers() -> dict[str, str]:
+    return {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {settings.MINERU_API_TOKEN}",
+    }
 
-    return MineruKIEClient(
-        base_url=settings.MINERU_BASE_URL,
-        pipeline_id=settings.MINERU_PIPELINE_ID,
-        timeout=30,
+
+async def _mineru_get_upload_url_and_upload(
+    pdf_bytes: bytes,
+) -> tuple[str, str]:
+    """
+    调用 MinerU 云端批量上传接口，获取签名 URL 并上传 PDF。
+    返回 (batch_id, upload_url)。
+    """
+    async with httpx.AsyncClient(timeout=60) as client:
+        resp = await client.post(
+            f"{settings.MINERU_API_BASE_URL}/file-urls/batch",
+            headers=_mineru_headers(),
+            json={
+                "files": [{"name": f"paper_{int(time.time())}.pdf"}],
+                "model_version": settings.MINERU_MODEL_VERSION,
+                "enable_formula": True,
+                "enable_table": True,
+                "language": "ch",
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        if data.get("code") != 0:
+            raise RuntimeError(f"MinerU upload URL failed: {data.get('msg')}")
+        batch_id = data["data"]["batch_id"]
+        upload_url = data["data"]["file_urls"][0]
+
+    # PUT 上传 PDF 到签名 URL
+    async with httpx.AsyncClient(timeout=120) as client:
+        put_resp = await client.put(upload_url, content=pdf_bytes)
+        if put_resp.status_code not in (200, 201):
+            raise RuntimeError(
+                f"MinerU PDF upload failed: HTTP {put_resp.status_code}"
+            )
+    logger.info("[parse] MinerU PDF uploaded, batch_id=%s", batch_id)
+    return batch_id, upload_url
+
+
+async def _mineru_poll_result(task_id: str) -> dict:
+    """轮询查询 MinerU 解析结果，等待 state=done/failed。"""
+    async with httpx.AsyncClient(timeout=60) as client:
+        start = time.time()
+        while time.time() - start < settings.MINERU_TIMEOUT:
+            resp = await client.get(
+                f"{settings.MINERU_API_BASE_URL}/extract/task/{task_id}",
+                headers=_mineru_headers(),
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            if data.get("code") != 0:
+                raise RuntimeError(f"MinerU poll error: {data.get('msg')}")
+            state = data["data"].get("state", "")
+            if state == "done":
+                return data["data"]
+            if state == "failed":
+                return {"state": "failed", "err_msg": data["data"].get("err_msg", "")}
+            # pending / running / converting → 继续轮询
+            await asyncio.sleep(settings.MINERU_POLL_INTERVAL)
+    raise RuntimeError(
+        f"MinerU poll timeout after {settings.MINERU_TIMEOUT}s, task_id={task_id}"
     )
 
 
-async def _call_mineru(pdf_key: str, pdf_bytes: bytes | None = None) -> Any:
-    data = pdf_bytes if pdf_bytes is not None else await download_pdf(pdf_key)
-    client = await _instantiate_mineru_client()
+async def _mineru_download_zip(url: str) -> bytes:
+    """下载 MinerU 解析结果 Zip 包。"""
+    async with httpx.AsyncClient(timeout=120) as client:
+        resp = await client.get(url)
+        resp.raise_for_status()
+        return resp.content
 
-    def _run_sdk() -> Any:
-        tmp_path: Path | None = None
+
+def _mineru_extract_zip(zip_bytes: bytes) -> dict[str, bytes]:
+    """解压 Zip，返回 {filename: bytes}。"""
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        return {name: zf.read(name) for name in zf.namelist()}
+
+
+async def _mineru_result_to_blocks(
+    extracted: dict[str, bytes],
+    user_id: int,
+    paper_id: int,
+    pdf_bytes: bytes | None = None,
+) -> list[Block]:
+    """
+    将 MinerU 解析结果 Zip 转换为 Block 列表。
+    主要读取 content_list.json（结构化 blocks），
+    同时从 Zip 中提取图片并上传到 MinIO。
+    """
+    content_list_raw = extracted.get("content_list.json", b"")
+    content_list: list[dict] = []
+    if content_list_raw:
         try:
-            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
-                tmp.write(data)
-                tmp.flush()
-                tmp_path = Path(tmp.name)
-            file_ids = client.upload_file(tmp_path)
-            results = client.get_result(file_ids, timeout=300, poll_interval=5)
-            return results.get("parse") or results.get("split") or results.get("extract") or results
-        finally:
-            if tmp_path is not None:
-                tmp_path.unlink(missing_ok=True)
+            parsed = json.loads(content_list_raw)
+            if isinstance(parsed, list):
+                content_list = parsed
+            elif isinstance(parsed, dict):
+                for key in ("blocks", "content", "items", "layouts"):
+                    val = parsed.get(key)
+                    if isinstance(val, list):
+                        content_list = val
+                        break
+        except json.JSONDecodeError:
+            pass
 
-    return await asyncio.to_thread(_run_sdk)
-
-
-async def _download_image_from_url(url: str) -> bytes:
-    async with httpx.AsyncClient(timeout=60) as client:
-        response = await client.get(url)
-        response.raise_for_status()
-        return response.content
-
-
-def _decode_image_bytes(raw_block: dict[str, Any]) -> bytes | None:
-    value = _first_value(raw_block, ("image_bytes", "image", "image_base64", "base64"))
-    if isinstance(value, bytes):
-        return value
-    if isinstance(value, str):
-        if value.startswith("data:image"):
-            value = value.split(",", 1)[-1]
-        try:
-            return base64.b64decode(value, validate=False)
-        except Exception:
-            return None
-    return None
-
-
-async def _figure_image_key(raw_block: dict[str, Any], user_id: int, paper_id: int, index: int) -> str | None:
-    existing_key = _first_value(raw_block, ("image_key", "minio_key"))
-    if existing_key:
-        return str(existing_key)
-
-    image_bytes = _decode_image_bytes(raw_block)
-    if image_bytes is None:
-        image_url = _first_value(raw_block, ("image_url", "url"))
-        if image_url:
-            image_bytes = await _download_image_from_url(str(image_url))
-
-    if image_bytes is None:
-        return None
-
-    image_name = str(_first_value(raw_block, ("image_id", "id", "name"), f"figure-{index}.png"))
-    if not image_name.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
-        image_name = f"{image_name}.png"
-    return await upload_figure(user_id, paper_id, image_name, image_bytes)
-
-
-async def _mineru_to_blocks(raw_result: Any, user_id: int, paper_id: int) -> list[Block]:
     blocks: list[Block] = []
-    for index, rb in enumerate(_flatten_blocks(raw_result), start=1):
-        raw_type = str(_first_value(rb, ("type", "block_type", "category"), "text"))
-        block_type = _normalize_block_type(raw_type)
-        if block_type == "table":
-            content = str(_first_value(rb, ("html", "content", "table_html", "text", "markdown"), ""))
-        elif block_type == "formula":
-            content = str(_first_value(rb, ("latex", "content", "text"), ""))
-        elif block_type == "figure":
-            content = str(_first_value(rb, ("caption", "content", "text"), ""))
-        else:
-            content = str(_first_value(rb, ("content", "text", "markdown"), ""))
+    for i, item in enumerate(content_list, start=1):
+        block_type = _normalize_block_type(item.get("block_type", "text"))
+        page_num = item.get("page_num")
+        bbox = item.get("bbox") or item.get("box") or item.get("coordinates")
 
-        page_num = _first_value(rb, ("page_num", "page", "page_idx", "page_no"))
-        bbox = _first_value(rb, ("bbox", "box", "coordinates", "coord"))
-        image_key = await _figure_image_key(rb, user_id, paper_id, index) if block_type == "figure" else None
-        if page_num is None or bbox is None:
-            logger.warning(f"[parse] block missing page_num/bbox paper_id={paper_id} type={block_type}")
+        if block_type == "table":
+            content = (
+                item.get("html")
+                or item.get("table_html")
+                or item.get("text")
+                or item.get("markdown")
+                or ""
+            )
+        elif block_type == "formula":
+            content = item.get("latex") or item.get("text") or ""
+        elif block_type == "figure":
+            content = item.get("caption") or item.get("text") or ""
+            # 从 Zip 中提取图片
+            image_name = item.get("image") or item.get("image_file")
+            if image_name and image_name in extracted:
+                image_bytes = extracted[image_name]
+                try:
+                    key = await upload_figure(
+                        user_id, paper_id, f"mineru-figure-{i}.png", image_bytes
+                    )
+                    block = Block(
+                        block_type=block_type,
+                        content=content or "",
+                        page_num=_to_int(page_num),
+                        bbox=bbox if isinstance(bbox, list) else None,
+                        image_key=key,
+                    )
+                    blocks.append(block)
+                    continue
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        f"[parse] MinerU figure upload failed "
+                        f"paper_id={paper_id} index={i}: {exc}"
+                    )
+            # 如果没有图片，仍然保留 text block
+        else:
+            content = (
+                item.get("text")
+                or item.get("markdown")
+                or item.get("content")
+                or ""
+            )
+
+        if block_type == "figure" and not content:
+            continue  # figure 无 caption 可跳过
+
         blocks.append(
             Block(
                 block_type=block_type,
                 content=content,
-                page_num=int(page_num) if isinstance(page_num, (int, float, str)) and str(page_num).isdigit() else None,
+                page_num=_to_int(page_num),
                 bbox=bbox if isinstance(bbox, list) else None,
-                image_key=image_key,
             )
         )
+
+    # 按 page_num + bbox 排序
+    blocks.sort(
+        key=lambda b: (
+            b.page_num or 10**9,
+            b.bbox[1] if b.bbox and len(b.bbox) >= 4 else 10**9,
+            b.bbox[0] if b.bbox and len(b.bbox) >= 4 else 10**9,
+        )
+    )
     return blocks
+
+
+def _mineru_extract_metadata(extracted: dict[str, bytes]) -> dict[str, Any]:
+    """从 MinerU 结果中提取论文元数据。"""
+    # 优先从 middle.json / layout.json 中获取 metadata
+    for json_key in ("middle.json", "layout.json", "metadata.json"):
+        raw = extracted.get(json_key)
+        if raw:
+            try:
+                data = json.loads(raw)
+                meta = data.get("metadata", {})
+                if isinstance(meta, dict):
+                    return {
+                        "title": meta.get("title") or meta.get("paper_title"),
+                        "abstract": meta.get("abstract"),
+                        "authors": meta.get("authors"),
+                        "year": meta.get("year"),
+                        "doi": meta.get("doi"),
+                        "num_pages": meta.get("num_pages")
+                        or meta.get("page_count")
+                        or meta.get("pages"),
+                        "lang": meta.get("lang") or meta.get("language"),
+                    }
+            except json.JSONDecodeError:
+                pass
+
+    # fallback: 从 content_list.json 首条提取标题
+    cl_raw = extracted.get("content_list.json", b"")
+    if cl_raw:
+        try:
+            cl = json.loads(cl_raw)
+            if isinstance(cl, list) and cl:
+                first = cl[0]
+                return {
+                    "title": first.get("title") or first.get("paper_title") or "",
+                    "abstract": first.get("abstract"),
+                }
+        except json.JSONDecodeError:
+            pass
+
+    return {}
+
+
+async def _call_mineru_cloud_api(
+    pdf_key: str,
+    pdf_bytes: bytes,
+    user_id: int,
+    paper_id: int,
+) -> tuple[list[Block], dict[str, Any]]:
+    """
+    调用 MinerU 云端精准解析 API，返回 (blocks, metadata)。
+    流程：获取上传 URL → 上传 PDF → 轮询 → 下载 Zip → 解析 Blocks
+    """
+    started = time.perf_counter()
+    logger.info(
+        "[parse] MinerU cloud API paper_id=%s model=%s",
+        paper_id,
+        settings.MINERU_MODEL_VERSION,
+    )
+
+    # Step 1: 获取签名上传 URL 并上传 PDF
+    batch_id, _ = await _mineru_get_upload_url_and_upload(pdf_bytes)
+
+    # Step 2: 轮询等待结果（batch_id 即 task_id）
+    result_data = await _mineru_poll_result(batch_id)
+
+    if result_data.get("state") == "failed":
+        raise RuntimeError(
+            f"MinerU parse failed: {result_data.get('err_msg', 'unknown')}"
+        )
+
+    # Step 3: 下载 Zip 包
+    zip_url = result_data.get("full_zip_url")
+    if not zip_url:
+        raise RuntimeError("MinerU returned no full_zip_url")
+    zip_bytes = await _mineru_download_zip(zip_url)
+
+    # Step 4: 解压
+    extracted = _mineru_extract_zip(zip_bytes)
+
+    # Step 5: 解析为 Blocks
+    blocks = await _mineru_result_to_blocks(extracted, user_id, paper_id, pdf_bytes)
+
+    # Step 6: 提取 metadata
+    metadata = _mineru_extract_metadata(extracted)
+
+    counts = Counter(block.block_type for block in blocks)
+    missing_page = sum(1 for b in blocks if b.page_num is None)
+    missing_bbox = sum(1 for b in blocks if b.bbox is None)
+    elapsed_ms = int((time.perf_counter() - started) * 1000)
+    logger.info(
+        "[parse] MinerU returned %d blocks paper_id=%s types=%s "
+        "missing_page=%d missing_bbox=%d elapsed_ms=%d",
+        len(blocks), paper_id, dict(counts), missing_page, missing_bbox, elapsed_ms,
+    )
+    return blocks, metadata
+
+
+async def _detect_best_parser(pdf_bytes: bytes) -> str:
+    """
+    智能检测：MinerU 可用 → mineru，否则 → docling。
+    结果缓存 5 分钟到 Redis。
+    """
+    # 1. 检查 Token
+    if not settings.MINERU_API_TOKEN:
+        logger.info("[parse] auto: no MINERU_API_TOKEN, using docling")
+        return "docling"
+
+    # 2. 检查文件大小
+    size_mb = len(pdf_bytes) / 1024 / 1024
+    if size_mb > settings.MINERU_MAX_FILE_SIZE_MB:
+        logger.info(
+            "[parse] auto: file %.1fMB > %dMB, using docling",
+            size_mb, settings.MINERU_MAX_FILE_SIZE_MB,
+        )
+        return "docling"
+
+    # 3. 检查 Redis 缓存
+    cache_key = f"scholarmind:mineru:health:{settings.MINERU_API_TOKEN[:16]}"
+    try:
+        from common.clients.redis import get_redis
+        redis_client = get_redis()
+        cached = redis_client.get(cache_key)
+        if cached == "mineru":
+            return "mineru"
+        if cached == "docling":
+            return "docling"
+    except Exception:
+        pass  # Redis unavailable, fall through to real check
+
+    # 4. 实际探测：用 pipeline 轻量模型做一次空请求
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.post(
+                f"{settings.MINERU_API_BASE_URL}/file-urls/batch",
+                headers=_mineru_headers(),
+                json={
+                    "files": [{"name": "test.pdf"}],
+                    "model_version": "pipeline",
+                },
+            )
+            if resp.status_code == 200 and resp.json().get("code") == 0:
+                try:
+                    from common.clients.redis import get_redis
+                    get_redis().setex(cache_key, 300, "mineru")
+                except Exception:
+                    pass
+                logger.info("[parse] auto: MinerU available, using mineru")
+                return "mineru"
+    except Exception as exc:
+        logger.warning("[parse] auto: MinerU probe failed: %s", exc)
+
+    # 5. 缓存不可用结果
+    try:
+        from common.clients.redis import get_redis
+        get_redis().setex(cache_key, 300, "docling")
+    except Exception:
+        pass
+    logger.info("[parse] auto: MinerU unavailable, using docling")
+    return "docling"
 
 
 def _object_to_dict(value: Any) -> dict[str, Any]:
@@ -624,45 +860,69 @@ async def _parse_document(
     provider = settings.DOCUMENT_PARSER_PROVIDER.lower().strip()
     fallback_provider = settings.DOCUMENT_PARSER_FALLBACK_PROVIDER.lower().strip()
 
-    async def _run_provider(selected_provider: str) -> tuple[list[Block], dict[str, Any]]:
-        if selected_provider == "docling":
-            return await _parse_with_docling(pdf_bytes, user_id, paper_id)
-        if selected_provider == "mineru":
-            raw_result = await _call_mineru(pdf_key, pdf_bytes)
-            blocks = await _mineru_to_blocks(raw_result, user_id, paper_id)
-            logger.info(f"[parse] MinerU returned {len(blocks)} blocks paper_id={paper_id}")
-            return blocks, _metadata_from_result(raw_result)
-        raise RuntimeError(f"Unsupported document parser provider: {selected_provider}")
+    # --- auto 模式：智能检测 ---
+    if provider == "auto":
+        provider = await _detect_best_parser(pdf_bytes)
 
+    async def _run_provider(selected: str) -> tuple[list[Block], dict[str, Any]]:
+        if selected == "mineru":
+            return await _call_mineru_cloud_api(pdf_key, pdf_bytes, user_id, paper_id)
+        if selected == "docling":
+            return await _parse_with_docling(pdf_bytes, user_id, paper_id)
+        raise RuntimeError(f"Unsupported document parser provider: {selected}")
+
+    # --- 主引擎 ---
     try:
         blocks, metadata = await _run_provider(provider)
         if not blocks:
             raise RuntimeError(f"document parser returned no blocks provider={provider}")
         return blocks, metadata
     except Exception as exc:
-        if fallback_provider == "mineru" and provider != "mineru":
-            logger.warning(f"[parse] provider={provider} failed, falling back to MinerU paper_id={paper_id}: {exc}")
-            blocks, metadata = await _run_provider("mineru")
-            if not blocks:
-                raise RuntimeError("MinerU fallback returned no blocks") from exc
-            return blocks, metadata
-        raise
+        logger.warning(
+            f"[parse] provider={provider} failed, "
+            f"falling back to {fallback_provider} paper_id={paper_id}: {exc}"
+        )
+        if fallback_provider == "none" or fallback_provider == provider:
+            raise
+        blocks, metadata = await _run_provider(fallback_provider)
+        if not blocks:
+            raise RuntimeError(
+                f"fallback provider={fallback_provider} returned no blocks"
+            ) from exc
+        return blocks, metadata
 
 
-async def _upload_docling_figures(blocks: list[Block], user_id: int, paper_id: int, pdf_bytes: bytes | None = None) -> None:
+async def _upload_figures(
+    blocks: list[Block],
+    user_id: int,
+    paper_id: int,
+    pdf_bytes: bytes | None = None,
+) -> None:
+    """
+    通用化图片上传。
+    - MinerU 已在 _mineru_result_to_blocks 中上传图片。
+    - Docling 块需要 PyMuPDF 从 PDF bbox 裁剪图片。
+    """
     for index, block in enumerate(blocks, start=1):
         if block.block_type != "figure" or block.image_key:
             continue
+        # MinerU 可能已设置 image_bytes（虽然较少见），Docling 通过 image_bytes 字段传递
         image_bytes = block.image_bytes
         if not image_bytes and pdf_bytes:
-            # _crop_figure_from_pdf uses PyMuPDF (CPU-bound) — run in thread pool
-            image_bytes = await asyncio.to_thread(_crop_figure_from_pdf, pdf_bytes, block.page_num, block.bbox)
+            # _crop_figure_from_pdf 使用 PyMuPDF (CPU-bound) — 在线程池运行
+            image_bytes = await asyncio.to_thread(
+                _crop_figure_from_pdf, pdf_bytes, block.page_num, block.bbox
+            )
         if not image_bytes:
             continue
         try:
-            block.image_key = await upload_figure(user_id, paper_id, f"docling-figure-{index}.png", image_bytes)
+            block.image_key = await upload_figure(
+                user_id, paper_id, f"docling-figure-{index}.png", image_bytes
+            )
         except Exception as exc:  # noqa: BLE001 - figure upload should not drop parsed text.
-            logger.warning(f"[parse] Docling figure upload failed paper_id={paper_id} index={index}: {exc}")
+            logger.warning(
+                f"[parse] figure upload failed paper_id={paper_id} index={index}: {exc}"
+            )
 
 
 async def _describe_figures(blocks: list[Block]) -> None:
@@ -877,21 +1137,6 @@ def _parse_tei_references(tei_xml: str) -> list[dict]:
     return refs
 
 
-def _metadata_from_result(raw_result: Any) -> dict[str, Any]:
-    if not isinstance(raw_result, dict):
-        return {}
-    metadata = raw_result.get("metadata") if isinstance(raw_result.get("metadata"), dict) else raw_result
-    return {
-        "title": _first_value(metadata, ("title", "paper_title")),
-        "abstract": _first_value(metadata, ("abstract",)),
-        "authors": _first_value(metadata, ("authors",)),
-        "year": _first_value(metadata, ("year",)),
-        "doi": _first_value(metadata, ("doi",)),
-        "num_pages": _first_value(metadata, ("num_pages", "page_count", "pages")),
-        "lang": _first_value(metadata, ("lang", "language")),
-    }
-
-
 async def parse_paper(
     user_id: int,
     paper_id: int,
@@ -913,7 +1158,7 @@ async def parse_paper(
 
     blocks, metadata = await _parse_document(pdf_key, pdf_bytes, user_id, paper_id)
 
-    await _upload_docling_figures(blocks, user_id, paper_id, pdf_bytes=pdf_bytes)
+    await _upload_figures(blocks, user_id, paper_id, pdf_bytes=pdf_bytes)
 
     vlm_task = asyncio.create_task(_describe_figures(blocks))
 

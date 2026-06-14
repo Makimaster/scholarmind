@@ -110,15 +110,20 @@ class Settings(BaseSettings):
     MINIO_SECURE: bool = False
 
     # Document parser
-    DOCUMENT_PARSER_PROVIDER: str = "docling"
-    DOCUMENT_PARSER_FALLBACK_PROVIDER: str = "none"
+    DOCUMENT_PARSER_PROVIDER: str = "auto"
+    DOCUMENT_PARSER_FALLBACK_PROVIDER: str = "docling"
     DOCLING_ARTIFACTS_PATH: str = "/root/.cache/docling"
     DOCLING_ENABLE_OCR: bool = False
     DOCLING_ENABLE_TABLE_STRUCTURE: bool = True
 
-    # Ingestion APIs
-    MINERU_BASE_URL: str = "http://mineru:8000"
-    MINERU_PIPELINE_ID: str = ""
+    # MinerU cloud API (精准解析 API, vlm 模型)
+    MINERU_API_TOKEN: str = ""
+    MINERU_MODEL_VERSION: str = "vlm"          # pipeline / vlm / MinerU-HTML
+    MINERU_API_BASE_URL: str = "https://mineru.net/api/v4"
+    MINERU_TIMEOUT: int = 300                   # 轮询超时（秒）
+    MINERU_POLL_INTERVAL: int = 3               # 轮询间隔（秒）
+    MINERU_MAX_FILE_SIZE_MB: int = 200          # 单文件大小上限
+    MINERU_MAX_PAGES: int = 200                 # 单文件页数上限
 
     # Reference parser provider: grobid (default structured metadata/references) | llm (fallback, no extra container)
     REFERENCE_PARSER_PROVIDER: str = "grobid"
